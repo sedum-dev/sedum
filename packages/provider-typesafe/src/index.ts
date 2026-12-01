@@ -641,7 +641,11 @@ export class TypeSafeAdapter
     tests: readonly RelevanceTest[],
     options?: ProviderCallOptions,
   ) {
-    const chunks = buildRelevanceRequests(diff, tests, this.model);
+    const { batches: chunks, oversized } = buildRelevanceRequests(
+      diff,
+      tests,
+      this.model,
+    );
     const probabilities: number[] = tests.map(() => 0);
     const calls: ReturnType<typeof validateCall>[] = [];
     for (const { request, indexes } of chunks) {
@@ -674,6 +678,7 @@ export class TypeSafeAdapter
       probabilities,
       calls,
       chunkCount: new Set(chunks.map((chunk) => chunk.chunkIndex)).size,
+      oversized,
     };
   }
 

@@ -27,7 +27,7 @@ const response = (answers: Record<string, unknown>) =>
   );
 
 it("preflights all bounded requests, preserves source, aggregates max and rejects late failures", async () => {
-  const chunks = buildRelevanceRequests(diff, tests, "clef");
+  const chunks = buildRelevanceRequests(diff, tests, "clef").batches;
   expect(chunks).toHaveLength(3);
   for (const chunk of chunks) {
     expect(
@@ -72,10 +72,9 @@ it("preflights all bounded requests, preserves source, aggregates max and reject
   fetch.mockClear();
   await expect(
     adapter.scoreRelevance(diff, [
-      ...tests,
       { file: "huge", source: "界".repeat(10_000), modules: [] },
     ]),
-  ).rejects.toThrow("not truncated");
+  ).resolves.toMatchObject({ calls: [], oversized: [0] });
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -85,7 +84,7 @@ it("caps Clef relevance at 64 questions even if bytes allow more, and stops on c
     source: "",
     modules: [],
   }));
-  const chunks = buildRelevanceRequests("diff", tiny, "clef");
+  const chunks = buildRelevanceRequests("diff", tiny, "clef").batches;
   expect(chunks.flatMap((chunk) => chunk.indexes)).toEqual(
     Array.from({ length: 65 }, (_, i) => i),
   );

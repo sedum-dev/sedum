@@ -33,8 +33,8 @@ it("sends independent Nouls with per-test context and maps answers by key rather
     model: "jev-1.13.0",
     usage: { inputTokens: 123, outputTokens: 0 },
   });
-  const request = buildRelevanceRequests("cart diff", tests, "jev-latest")[0]!
-    .request;
+  const request = buildRelevanceRequests("cart diff", tests, "jev-latest")
+    .batches[0]!.request;
   expect(request.state).toEqual({ diff: "cart diff" });
   expect(request.questions.test0).toMatchObject({
     type: "noul",
@@ -79,7 +79,7 @@ it("batches by byte budget without dropping or truncating tests and preflights a
     source: "x".repeat(9000),
     modules: [],
   }));
-  const chunks = buildRelevanceRequests("diff", many, "jev-latest");
+  const chunks = buildRelevanceRequests("diff", many, "jev-latest").batches;
   expect(chunks.length).toBeGreaterThan(1);
   expect(chunks.flatMap((chunk) => chunk.indexes)).toEqual([
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
@@ -97,10 +97,9 @@ it("batches by byte budget without dropping or truncating tests and preflights a
   const provider = new TypeSafeAdapter({ apiKey: "test-key", fetch });
   await expect(
     provider.scoreRelevance("diff", [
-      ...many,
       { file: "huge", source: "界".repeat(10_000), modules: [] },
     ]),
-  ).rejects.toThrow("not truncated");
+  ).resolves.toMatchObject({ calls: [], oversized: [0] });
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -113,7 +112,7 @@ it("scores every diff chunk, takes max rather than last/noisy-OR, and records ev
   const source = [
     { file: "large.test.ts", source: "x".repeat(15_500), modules: [] },
   ];
-  const chunks = buildRelevanceRequests(diff, source, "jev-latest");
+  const chunks = buildRelevanceRequests(diff, source, "jev-latest").batches;
   expect(chunks).toHaveLength(3);
   const values = [0.12, 0.77, 0.31];
   const fetch = vi.fn(

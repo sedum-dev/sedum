@@ -7,7 +7,7 @@ export function buildRelevanceRequests(
   diff: string,
   tests: readonly RelevanceTest[],
   model: string,
-): { request: ClefRequest; indexes: number[]; chunkIndex: number }[] {
+) {
   return buildRelevanceBatches<ClefRequest>(
     diff,
     tests,

@@ -278,6 +278,9 @@ path/name/tag filters apply before relevance selection.
 TypeScript selection remains file-level, not individual-test selection.
 Large suites are batched without truncating inputs. Forced tests receive score
 1 and reason `test-or-module-changed`; their sources need not be sent for scoring.
+A test whose complete source and modules exceed the provider's per-question
+budget is never truncated or sent; it runs with score 1 and reason
+`too-large-to-score`.
 
 `--affected` rejects `--shard-count` greater than 1 with exit 3 before any
 provider call, including with `--selection-only`. Independent relevance decisions

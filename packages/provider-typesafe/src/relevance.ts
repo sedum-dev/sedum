@@ -7,7 +7,7 @@ export function buildRelevanceRequests(
   diff: string,
   tests: readonly RelevanceTest[],
   model: string,
-): { request: SystemOneRequest; indexes: number[]; chunkIndex: number }[] {
+) {
   return buildRelevanceBatches<SystemOneRequest>(
     diff,
     tests,

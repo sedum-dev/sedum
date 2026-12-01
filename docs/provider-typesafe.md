@@ -33,7 +33,8 @@ Lossless diff chunks prefer files, hunks, lines, then Unicode code points, with
 repeated file/hunk metadata; full test/module sources are never truncated.
 Serialized UTF-8 limits are 28,000 bytes for a diff plus one question and 56,000
 per batch. A 16 MiB retained patch guard and preflight ceiling of 256 planned
-requests fail closed, as does a complete candidate source that cannot fit.
+requests fail closed. A candidate whose complete source cannot fit is not
+sent; it runs as `too-large-to-score`.
 Every non-forced candidate is scored against every chunk; its maximum score is
 an experimental heuristic, not calibrated whole-PR probability. The default
 cutoff is 0.3. All call receipts are retained; chunking adds billable calls,
