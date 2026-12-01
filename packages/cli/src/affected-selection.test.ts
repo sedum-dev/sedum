@@ -229,6 +229,39 @@ it("always includes changed tests and module dependents even when Jev returns ze
   ]);
 });
 
+it("runs a test the provider was too large to score instead of failing selection", async () => {
+  await fixture();
+  await write("app.ts", "export const cartTotal = 11;\n");
+  await write("tests/a.test.yaml", "id: a\nsteps: [verify new page]\n");
+  commit();
+  const selection = await selectAffectedTests({
+    cwd: root,
+    paths: [],
+    filters: {},
+    threshold: 0.3,
+    createProvider: () => ({
+      // Indexes are into the scored candidates, which skip the changed test.
+      scoreRelevance: async () => ({
+        probabilities: [0, 0],
+        calls: [],
+        oversized: [1],
+      }),
+    }),
+  });
+  expect(
+    selection.tests.map((test) => [
+      test.file,
+      test.selected,
+      test.probability,
+      test.reason,
+    ]),
+  ).toEqual([
+    ["tests/a.test.yaml", true, 1, "test-or-module-changed"],
+    ["tests/cart.test.yaml", false, 0, "model"],
+    ["tests/profile.test.yaml", true, 1, "too-large-to-score"],
+  ]);
+});
+
 it("scores a TypeScript test file once and forces it when it changed", async () => {
   await fixture();
   const source = (claim: string) =>

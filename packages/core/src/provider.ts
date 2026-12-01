@@ -91,6 +91,8 @@ export interface RelevanceProvider {
     readonly calls: readonly ProviderCall[];
     /** Max over complete diff chunks, not a calibrated whole-PR probability. */
     readonly chunkCount?: number;
+    /** Indexes of tests too large to score; the caller runs them. */
+    readonly oversized?: readonly number[];
   }>;
 }
 

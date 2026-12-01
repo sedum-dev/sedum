@@ -126,25 +126,38 @@ export function buildRelevanceBatches<Request>(
   diff: string,
   tests: readonly RelevanceTest[],
   makeRequest: (diff: string, questions: Record<string, Question>) => Request,
-  limits: { pair: number; batch: number; questions: number },
-): { request: Request; indexes: number[]; chunkIndex: number }[] {
+  limits: {
+    pair: number;
+    batch: number;
+    questions: number;
+    /** Pair bytes a test must leave for the diff, its metadata and markers. */
+    minDiff: number;
+  },
+): {
+  batches: { request: Request; indexes: number[]; chunkIndex: number }[];
+  /** Tests too large to score; callers run them rather than truncate them. */
+  oversized: number[];
+} {
   const questions = tests.map(relevanceQuestion);
   const bytes = (request: Request) =>
     Buffer.byteLength(JSON.stringify(request));
   const pair = (text: string, index: number) =>
     makeRequest(text, { [`test${index}`]: questions[index]! });
-  for (const [index, test] of tests.entries())
-    if (bytes(pair("", index)) >= limits.pair)
-      throw new ProviderError(
-        "invalid-input",
-        `Test ${JSON.stringify(test.file)} exceeds the relevance context budget; input was not truncated. Run the full suite.`,
-      );
-  if (!tests.length || !diff) return [];
-  const fits = (text: string) =>
-    tests.every((_, index) => bytes(pair(text, index)) <= limits.pair);
-  const diffs = fits(diff) ? [diff] : partition(diff, fits);
+  const oversized: number[] = [];
+  const scored: number[] = [];
+  for (const index of tests.keys())
+    // A test that leaves the diff too little room would split it into many
+    // tiny chunks for every scored test, or into none at all.
+    (bytes(pair("", index)) > limits.pair - limits.minDiff
+      ? oversized
+      : scored
+    ).push(index);
   const output: { request: Request; indexes: number[]; chunkIndex: number }[] =
     [];
+  if (!scored.length || !diff) return { batches: output, oversized };
+  const fits = (text: string) =>
+    scored.every((index) => bytes(pair(text, index)) <= limits.pair);
+  const diffs = fits(diff) ? [diff] : partition(diff, fits);
   const push = (text: string, indexes: number[], chunkIndex: number) => {
     output.push({
       request: makeRequest(
@@ -164,7 +177,7 @@ export function buildRelevanceBatches<Request>(
   };
   for (const [chunkIndex, text] of diffs.entries()) {
     let indexes: number[] = [];
-    for (const index of tests.keys()) {
+    for (const index of scored) {
       const candidate = [...indexes, index];
       const request = makeRequest(
         text,
@@ -180,5 +193,5 @@ export function buildRelevanceBatches<Request>(
     }
     if (indexes.length) push(text, indexes, chunkIndex);
   }
-  return output;
+  return { batches: output, oversized };
 }

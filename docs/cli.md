@@ -278,6 +278,9 @@ path/name/tag filters apply before relevance selection.
 TypeScript selection remains file-level, not individual-test selection.
 Large suites are batched without truncating inputs. Forced tests receive score
 1 and reason `test-or-module-changed`; their sources need not be sent for scoring.
+A test whose complete source and modules leave less than **4,096 bytes** of
+the per-question ceiling for the diff is never truncated or sent; it runs with
+score 1 and reason `too-large-to-score`, and the rest are still scored.
 
 `--affected` rejects `--shard-count` greater than 1 with exit 3 before any
 provider call, including with `--selection-only`. Independent relevance decisions
@@ -311,8 +314,8 @@ No diff means no API call and no test execution. When all paths are ignored,
 there is no provider call; forced tests still run, otherwise nothing runs.
 An empty relevance selection
 also executes nothing; both exit 0 with explicit output and create no run result.
-Invalid tests/modules, Git errors, retained binary/submodule changes, oversized inputs,
-or provider failures stop selection with exit 3, never silently becoming a
+Invalid tests/modules, Git errors, retained binary/submodule changes, too many
+planned requests, or provider failures stop selection with exit 3, never silently becoming a
 successful empty selection. Ignored binary/submodule changes need no patches.
 The total retained UTF-8 patch ceiling is **16 MiB**, a provisional local memory
 guard, not a provider context limit; exceeding it stops before provider creation.
@@ -324,13 +327,15 @@ are preserved, with only explicit context repeated. Serialized requests include
 all JSON escaping, instructions, metadata, and complete test/module sources:
 the ceilings are **28,000 UTF-8 bytes** for a diff plus one question and **56,000
 bytes** per batch. Clef also limits each request to **64 questions**.
-All requests are preflighted before transmission. A complete test/module input
-that cannot fit, or more than **256 planned provider requests**, fails before
-the first call. The latter is a provisional cost guard, not a spending budget.
+All requests are preflighted before transmission. A test that leaves the diff
+less than 4,096 bytes runs as `too-large-to-score` instead of being scored, so
+it never shrinks the chunks for other tests. More than **256 planned provider
+requests** fails before the first call. The latter is a provisional cost guard, not a spending budget.
 Chunking adds calls, tokens, receipts, latency, and potential cost. A failure in
 any chunk is fatal: no partial selection succeeds and no runner starts.
 Run without `--affected` if limits are exceeded; Sedum never automatically falls
-back to the full suite or silently truncates input. The run deadline starts
+back to the full suite or silently truncates input. Only the individual tests
+too large to score are run without a score. The run deadline starts
 after selection; Ctrl-C can cancel selection itself.
 
 **Keep full-suite CI; affected selection is not a mandatory CI gate.** Models can miss indirect dependencies, lack unchanged

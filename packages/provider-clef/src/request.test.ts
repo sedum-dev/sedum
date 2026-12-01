@@ -172,14 +172,14 @@ describe("Clef request limits", () => {
       source: "click Save",
       modules: [],
     }));
-    expect(buildRelevanceRequests("diff", [], "clef")).toEqual([]);
+    expect(buildRelevanceRequests("diff", [], "clef").batches).toEqual([]);
     expect(
-      buildRelevanceRequests("diff", tests.slice(0, 64), "clef").map(
+      buildRelevanceRequests("diff", tests.slice(0, 64), "clef").batches.map(
         (c) => c.indexes.length,
       ),
     ).toEqual([64]);
     expect(
-      buildRelevanceRequests("diff", tests, "clef").map(
+      buildRelevanceRequests("diff", tests, "clef").batches.map(
         (c) => c.indexes.length,
       ),
     ).toEqual([64, 1]);
@@ -187,10 +187,12 @@ describe("Clef request limits", () => {
       .slice(0, 3)
       .map((t) => ({ ...t, source: "x".repeat(22000) }));
     expect(
-      buildRelevanceRequests("diff", large, "clef").map((c) => c.indexes),
+      buildRelevanceRequests("diff", large, "clef").batches.map(
+        (c) => c.indexes,
+      ),
     ).toEqual([[0, 1], [2]]);
     const longDiff = "x".repeat(28000);
-    const split = buildRelevanceRequests(longDiff, tests, "clef");
+    const split = buildRelevanceRequests(longDiff, tests, "clef").batches;
     expect(
       new Set(split.map((chunk) => chunk.chunkIndex)).size,
     ).toBeGreaterThan(1);

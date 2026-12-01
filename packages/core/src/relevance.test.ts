@@ -6,15 +6,17 @@ const request = (diff: string, questions: Record<string, unknown>) => ({
   diff,
   questions,
 });
-const limits = { pair: 1800, batch: 3600, questions: 64 };
-const build = (diff: string) =>
-  buildRelevanceBatches(diff, [test], request, limits);
+const limits = { pair: 1800, batch: 3600, questions: 64, minDiff: 200 };
+const batchesOf = (
+  ...args: Parameters<typeof buildRelevanceBatches<ReturnType<typeof request>>>
+) => buildRelevanceBatches(...args).batches;
+const build = (diff: string) => batchesOf(diff, [test], request, limits);
 
 it("keeps a small diff intact and includes complete test/module source", () => {
   const tests = [
     { ...test, modules: [{ file: "setup", source: "all setup" }] },
   ];
-  const batches = buildRelevanceBatches("small patch", tests, request, limits);
+  const batches = batchesOf("small patch", tests, request, limits);
   expect(batches).toEqual([
     {
       request: {
@@ -29,8 +31,8 @@ it("keeps a small diff intact and includes complete test/module source", () => {
       chunkIndex: 0,
     },
   ]);
-  expect(buildRelevanceBatches("", [], request, limits)).toEqual([]);
-  expect(buildRelevanceBatches("", [test], request, limits)).toEqual([]);
+  expect(batchesOf("", [], request, limits)).toEqual([]);
+  expect(batchesOf("", [test], request, limits)).toEqual([]);
 });
 
 it("preserves every change across files, hunks and line splits with path context", () => {
@@ -83,46 +85,43 @@ it("honors pair and batch byte boundaries and the independent question cap", () 
   const baseline = build(diff)[0]!.request;
   const bytes = Buffer.byteLength(JSON.stringify(baseline));
   expect(
-    buildRelevanceBatches(diff, [test], request, { ...limits, pair: bytes }),
+    batchesOf(diff, [test], request, { ...limits, minDiff: 0, pair: bytes }),
   ).toHaveLength(1);
   expect(
-    buildRelevanceBatches(diff, [test], request, { ...limits, pair: bytes - 1 })
-      .length,
+    batchesOf(diff, [test], request, {
+      ...limits,
+      minDiff: 0,
+      pair: bytes - 1,
+    }).length,
   ).toBeGreaterThan(1);
   const many = Array.from({ length: 65 }, (_, i) => ({
     ...test,
     file: `test-${i}`,
   }));
-  const batches = buildRelevanceBatches("diff", many, request, {
+  const batches = batchesOf("diff", many, request, {
     pair: 28_000,
     batch: 1_000_000,
     questions: 64,
+    minDiff: 4_096,
   });
   expect(batches.map((chunk) => chunk.indexes.length)).toEqual([64, 1]);
   expect(batches.flatMap((chunk) => chunk.indexes)).toEqual(
     Array.from({ length: 65 }, (_, i) => i),
   );
   expect(
-    buildRelevanceBatches("diff", many.slice(0, 4), request, limits).every(
+    batchesOf("diff", many.slice(0, 4), request, limits).every(
       (chunk) =>
         Buffer.byteLength(JSON.stringify(chunk.request)) <= limits.batch,
     ),
   ).toBe(true);
 });
 
-it("refuses impossible test/context pairs and more than 256 preflight requests", () => {
+it("refuses impossible diff/context pairs and more than 256 preflight requests", () => {
   expect(() => build("x".repeat(400_000))).toThrow("256-request");
   expect(() =>
-    buildRelevanceBatches(
-      "diff",
-      [{ ...test, source: "界".repeat(1000) }],
-      request,
-      limits,
-    ),
-  ).toThrow("suite.test.ts");
-  expect(() =>
-    buildRelevanceBatches("longer than allowance", [test], request, {
+    batchesOf("longer than allowance", [test], request, {
       ...limits,
+      minDiff: 0,
       pair:
         Buffer.byteLength(
           JSON.stringify(
@@ -133,13 +132,13 @@ it("refuses impossible test/context pairs and more than 256 preflight requests",
   ).toThrow("not truncated");
   const many = Array.from({ length: 257 }, () => test);
   expect(
-    buildRelevanceBatches("diff", many.slice(0, 256), request, {
+    batchesOf("diff", many.slice(0, 256), request, {
       ...limits,
       questions: 1,
     }),
   ).toHaveLength(256);
   expect(() =>
-    buildRelevanceBatches("diff", many, request, { ...limits, questions: 1 }),
+    batchesOf("diff", many, request, { ...limits, questions: 1 }),
   ).toThrow("256-request");
 });
 
@@ -165,4 +164,61 @@ it("keeps multiple hunks and a non-newline tail intact", () => {
     .split("[sedum line continuation]\n")
     .join("");
   expect(restored).toBe(`-${"old".repeat(400)}\n+new\n+${"tail".repeat(500)}`);
+});
+
+it("sets aside a test too large to score instead of refusing the whole selection", () => {
+  const huge = { ...test, file: "huge.test.ts", source: "界".repeat(1000) };
+  const diff = "x".repeat(1000);
+  const { batches, oversized } = buildRelevanceBatches(
+    diff,
+    [huge, test, huge],
+    request,
+    limits,
+  );
+  expect(oversized).toEqual([0, 2]);
+  // The small test is still scored, against the unsplit diff: the huge test
+  // does not shrink the diff budget for everyone else.
+  expect(batches).toEqual([
+    expect.objectContaining({ indexes: [1], chunkIndex: 0 }),
+  ]);
+  expect(batches[0]!.request.diff).toBe(diff);
+  expect(buildRelevanceBatches(diff, [huge], request, limits)).toEqual({
+    batches: [],
+    oversized: [0],
+  });
+});
+
+it("sets aside a test that leaves the diff less than its minimum room", () => {
+  const room = (candidate: typeof test) =>
+    limits.pair -
+    (Buffer.byteLength(
+      JSON.stringify(
+        buildRelevanceBatches("x", [candidate], request, {
+          ...limits,
+          pair: 100_000,
+        }).batches[0]!.request,
+      ),
+    ) -
+      1);
+  // Size one test to leave exactly minDiff bytes of the pair for the diff.
+  const sized = (extra: number) => ({
+    ...test,
+    source: "a".repeat(room({ ...test, source: "" }) - limits.minDiff + extra),
+  });
+  const fits = sized(0);
+  const over = sized(1);
+  expect([room(fits), room(over)]).toEqual([
+    limits.minDiff,
+    limits.minDiff - 1,
+  ]);
+  const diff = `diff --git a/cart.ts b/cart.ts\n@@ -1 +1 @@\n${"+line\n".repeat(20)}`;
+  const kept = buildRelevanceBatches(diff, [fits, test], request, limits);
+  expect(kept.oversized).toEqual([]);
+  expect(kept.batches.flatMap((batch) => batch.indexes)).toEqual([0, 1]);
+  expect(kept.batches.map((batch) => batch.request.diff)).toEqual([diff]);
+  const set = buildRelevanceBatches(diff, [over, test], request, limits);
+  expect(set.oversized).toEqual([0]);
+  expect(set.batches).toEqual([
+    expect.objectContaining({ indexes: [1], chunkIndex: 0 }),
+  ]);
 });

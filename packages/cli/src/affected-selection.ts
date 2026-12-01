@@ -123,7 +123,7 @@ export async function selectAffectedTests(options: {
   options.signal?.throwIfAborted();
   await assertAffectedSnapshot(snapshot);
   const candidates = tests.filter((_, index) => !forced[index]);
-  let scores: Awaited<ReturnType<RelevanceProvider["scoreRelevance"]>>;
+  let scores: Scores;
   try {
     scores =
       branch.diff && candidates.length
@@ -149,10 +149,6 @@ export async function selectAffectedTests(options: {
     }
     throw error;
   }
-  let candidateIndex = 0;
-  const probabilities = tests.map((_, index) =>
-    forced[index] ? 1 : scores.probabilities[candidateIndex++]!,
-  );
   return {
     base: branch.base,
     head: branch.head,
@@ -163,19 +159,48 @@ export async function selectAffectedTests(options: {
     aggregation: "max" as const,
     threshold: options.threshold,
     calls: scores.calls,
-    tests: tests.map((test, index) => ({
-      file: test.file,
-      probability: probabilities[index]!,
-      selected:
-        forced[index] ||
-        (branch.diff !== "" && probabilities[index]! >= options.threshold),
-      reason: forced[index]
-        ? "test-or-module-changed"
-        : branch.diff
-          ? "model"
-          : branch.ignoredFiles.length
-            ? "all-ignored"
-            : "no-diff",
-    })),
+    tests: decideTests(tests, forced, scores, {
+      diff: branch.diff,
+      ignored: branch.ignoredFiles.length > 0,
+      threshold: options.threshold,
+    }),
   };
+}
+
+type Scores = Awaited<ReturnType<RelevanceProvider["scoreRelevance"]>>;
+
+/** Scores index only the non-forced candidates, in test order. */
+function decideTests(
+  tests: readonly RelevanceTest[],
+  forced: readonly boolean[],
+  scores: Scores,
+  context: { diff: string; ignored: boolean; threshold: number },
+) {
+  const oversized = new Set(scores.oversized ?? []);
+  const fallback = context.diff
+    ? ("model" as const)
+    : context.ignored
+      ? ("all-ignored" as const)
+      : ("no-diff" as const);
+  let candidate = 0;
+  return tests.map((test, index) => {
+    if (forced[index]) return run(test, "test-or-module-changed");
+    const current = candidate++;
+    // Scoring cannot rule out a test it could not read, so it runs.
+    if (oversized.has(current)) return run(test, "too-large-to-score");
+    const probability = scores.probabilities[current]!;
+    return {
+      file: test.file,
+      probability,
+      selected: context.diff !== "" && probability >= context.threshold,
+      reason: fallback,
+    };
+  });
+}
+
+function run(
+  test: RelevanceTest,
+  reason: "test-or-module-changed" | "too-large-to-score",
+) {
+  return { file: test.file, probability: 1, selected: true, reason };
 }

@@ -522,7 +522,11 @@ export class ClefAdapter
     tests: Parameters<RelevanceProvider["scoreRelevance"]>[1],
     options?: ProviderCallOptions,
   ) {
-    const chunks = buildRelevanceRequests(diff, tests, this.model);
+    const { batches: chunks, oversized } = buildRelevanceRequests(
+      diff,
+      tests,
+      this.model,
+    );
     const probabilities: number[] = tests.map(() => 0);
     const calls: ReturnType<typeof validateCall>[] = [];
     for (const chunk of chunks) {
@@ -553,6 +557,7 @@ export class ClefAdapter
       probabilities,
       calls,
       chunkCount: new Set(chunks.map((chunk) => chunk.chunkIndex)).size,
+      oversized,
     };
   }
   async classifyBatch(
