@@ -126,7 +126,13 @@ export function buildRelevanceBatches<Request>(
   diff: string,
   tests: readonly RelevanceTest[],
   makeRequest: (diff: string, questions: Record<string, Question>) => Request,
-  limits: { pair: number; batch: number; questions: number },
+  limits: {
+    pair: number;
+    batch: number;
+    questions: number;
+    /** Pair bytes a test must leave for the diff, its metadata and markers. */
+    minDiff: number;
+  },
 ): {
   batches: { request: Request; indexes: number[]; chunkIndex: number }[];
   /** Tests too large to score; callers run them rather than truncate them. */
@@ -140,7 +146,12 @@ export function buildRelevanceBatches<Request>(
   const oversized: number[] = [];
   const scored: number[] = [];
   for (const index of tests.keys())
-    (bytes(pair("", index)) >= limits.pair ? oversized : scored).push(index);
+    // A test that leaves the diff too little room would split it into many
+    // tiny chunks for every scored test, or into none at all.
+    (bytes(pair("", index)) > limits.pair - limits.minDiff
+      ? oversized
+      : scored
+    ).push(index);
   const output: { request: Request; indexes: number[]; chunkIndex: number }[] =
     [];
   if (!scored.length || !diff) return { batches: output, oversized };
