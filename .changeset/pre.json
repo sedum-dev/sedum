@@ -11,6 +11,7 @@
   },
   "changesets": [
     "affected-monorepo-hardening",
+    "affected-oversized-tests",
     "agent-markdown-report",
     "ai-holds",
     "auth-lock-epipe",
