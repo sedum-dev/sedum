@@ -1,5 +1,13 @@
 # @sedum-dev/reporters
 
+## 0.1.0-alpha.23
+
+### Patch Changes
+
+- Updated dependencies [2d7e1f0]
+- Updated dependencies [529b192]
+  - @sedum-dev/core@0.1.0-alpha.23
+
 ## 0.1.0-alpha.22
 
 ### Patch Changes

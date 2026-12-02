@@ -1,5 +1,46 @@
 # sedum-cli
 
+## 0.1.0-alpha.23
+
+### Minor Changes
+
+- 2d7e1f0: `run --affected` now runs tests instead of stopping when it cannot score them:
+
+  - More than 256 planned requests, binary or submodule changes, or a diff over the
+    16 MiB guard run every test (reason `selection-skipped`) instead of exiting 3.
+  - A change to the Sedum config or to a lockfile in or above the project runs
+    every test (reason `run-all-file-changed`) without a provider call.
+  - A failed relevance call runs only that call's tests (reason `scoring-failed`).
+    After three failures, or one rate limit, no more calls start and unsent tests
+    run too. A rejected key or configuration still exits 3.
+  - Relevance calls go out eight at a time, or fewer with a lower
+    `--provider-concurrency`, and selected tests start highest score
+    first.
+
+  Core exports `scoreRelevancePlan` and `RELEVANCE_CONCURRENCY`;
+  `buildRelevanceBatches` returns `skipped` instead of throwing.
+
+### Patch Changes
+
+- 529b192: `run --affected` now sizes relevance requests by estimated tokens instead of
+  bytes, below each model's context limits: 30,000 tokens per question and 60,000
+  per batch for Jev and `clef`, and 22,000 for `clef-flash`. The estimate is a
+  conservative upper bound checked against live Jev and Clef token counts, from
+  ordinary code to hashes and emoji. Ordinary code now fits about twice as much
+  diff per request, so large suites and diffs need far fewer calls and rarely hit
+  the 256-request guard, while dense diffs can no longer exceed a model's limit.
+  `clef-flash` batches also stay inside its 24,576-token window.
+
+  `buildRelevanceBatches` limits are now estimated tokens, and core exports
+  `estimateTokens`.
+
+- Updated dependencies [2d7e1f0]
+- Updated dependencies [529b192]
+  - @sedum-dev/core@0.1.0-alpha.23
+  - @sedum-dev/provider-typesafe@0.1.0-alpha.23
+  - @sedum-dev/provider-clef@0.1.0-alpha.23
+  - @sedum-dev/reporters@0.1.0-alpha.23
+
 ## 0.1.0-alpha.22
 
 ### Patch Changes

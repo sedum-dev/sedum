@@ -10,6 +10,7 @@
     "@sedum-dev/provider-clef": "0.1.0-alpha.7"
   },
   "changesets": [
+    "affected-fail-open",
     "affected-monorepo-hardening",
     "affected-oversized-tests",
     "agent-markdown-report",
@@ -66,6 +67,7 @@
     "quiet-jackets-read",
     "quiet-tests-choose",
     "real-site-hardening",
+    "relevance-token-budget",
     "remember-reobserve",
     "remembered-values-visible",
     "replay-caption",
