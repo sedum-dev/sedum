@@ -3,6 +3,8 @@ import { isUtf8 } from "node:buffer";
 
 export const MAX_DIFF_BYTES = 16 * 1024 * 1024;
 export class AffectedSelectionError extends Error {}
+/** A Git read past its byte limit; the input was not truncated. */
+export class GitInputTooLarge extends AffectedSelectionError {}
 
 /** Bounded, shell-free Git reads. Never expose stderr or patch content in errors. */
 export function gitRead(
@@ -32,7 +34,7 @@ export function gitRead(
     child.on("close", (code) => {
       if (exceeded)
         reject(
-          new AffectedSelectionError(
+          new GitInputTooLarge(
             "Retained Git input exceeds the 16 MiB guard. Run the full suite; input was not truncated.",
           ),
         );

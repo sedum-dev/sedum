@@ -33,13 +33,14 @@ Lossless diff chunks prefer files, hunks, lines, then Unicode code points, with
 repeated file/hunk metadata; full test/module sources are never truncated.
 Requests stay under Jev's 32k per-question and 64k per-request token limits:
 the ceilings are 30,000 estimated tokens for a diff plus one question and 60,000
-per batch, using a conservative estimate checked against live token counts. A 16 MiB retained patch guard and preflight ceiling of 256 planned
-requests fail closed. A candidate whose complete source leaves less than
+per batch, using a conservative estimate checked against live token counts. Past the 16 MiB retained patch guard or the preflight ceiling of
+256 planned requests, every candidate runs without a call. A candidate whose complete source leaves less than
 2,000 estimated tokens for the diff is not sent; it runs as `too-large-to-score`.
 Every non-forced candidate is scored against every chunk; its maximum score is
 an experimental heuristic, not calibrated whole-PR probability. The default
 cutoff is 0.3. All call receipts are retained; chunking adds billable calls,
-tokens, and latency, separate from runner costs. Any chunk failure stops selection.
+tokens, and latency, separate from runner costs. Requests go out eight at a
+time. A failed call runs the tests it asked about; a rejected key stops selection.
 Review source before opting in. See [Git-diff selection](cli.md#experimental-git-diff-selection)
 for clean-checkout commands, ignore semantics, and limits. Live accuracy remains
 unverified; evaluation spending needs separate approval, and this is not a

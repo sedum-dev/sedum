@@ -27,7 +27,7 @@ const response = (answers: Record<string, unknown>) =>
     { headers: { "content-type": "application/json" } },
   );
 
-it("preflights all bounded requests, preserves source, aggregates max and rejects late failures", async () => {
+it("preflights all bounded requests, preserves source, aggregates max and leaves tests of failed requests unscored", async () => {
   const chunks = buildRelevanceRequests(diff, tests, "clef").batches;
   expect(chunks).toHaveLength(3);
   for (const chunk of chunks) {
@@ -66,10 +66,10 @@ it("preflights all bounded requests, preserves source, aggregates max and reject
         : {},
     ),
   );
-  await expect(adapter.scoreRelevance(diff, tests)).rejects.toMatchObject({
-    code: "invalid-response",
-  });
-  expect(fetch).toHaveBeenCalledTimes(2);
+  const partial = await adapter.scoreRelevance(diff, tests);
+  expect(partial).toMatchObject({ unscored: [0] });
+  expect(partial.failure).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(3);
   fetch.mockClear();
   await expect(
     adapter.scoreRelevance(diff, [

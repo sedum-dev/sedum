@@ -2,6 +2,7 @@ import path from "node:path";
 import { affectedPathIgnored, validAffectedGlob } from "./affected-paths.js";
 import {
   AffectedSelectionError,
+  GitInputTooLarge,
   gitRead,
   MAX_DIFF_BYTES,
 } from "./affected-git-read.js";
@@ -177,7 +178,7 @@ async function readRetainedPatches(
   { root, head, signal }: GitSnapshot,
   mergeBase: string,
   files: readonly string[],
-): Promise<string> {
+): Promise<{ diff: string } | { skipped: string }> {
   const patches: string[] = [];
   let bytes = 0;
   for (const file of files) {
@@ -197,18 +198,20 @@ async function readRetainedPatches(
       ],
       signal,
       MAX_DIFF_BYTES - bytes,
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof GitInputTooLarge) return null;
+      throw error;
+    });
+    if (patch === null) return { skipped: "the diff is over the 16 MiB guard" };
     if (
       /^Binary files .* differ$/mu.test(patch) ||
       /^[+ -]Subproject commit /mu.test(patch)
     )
-      throw new AffectedSelectionError(
-        "Binary or submodule changes cannot be scored reliably. Run the full suite without --affected.",
-      );
+      return { skipped: "binary or submodule changes cannot be scored" };
     bytes += Buffer.byteLength(patch);
     patches.push(patch);
   }
-  return patches.join("");
+  return { diff: patches.join("") };
 }
 
 function assertValidIgnores(ignore: readonly string[]): void {
@@ -241,11 +244,13 @@ export async function readBranchDiff(
     const ignoredFiles = changed.filter((file) =>
       affectedPathIgnored(file, ignore),
     );
-    const diff = await readRetainedPatches(
+    const patches = await readRetainedPatches(
       snapshot,
       mergeBase,
       changed.filter((file) => !affectedPathIgnored(file, ignore)),
     );
+    // An unscorable diff still names its files: selection runs every test.
+    const diff = "diff" in patches ? patches.diff : "";
     await assertAffectedSnapshot(snapshot);
     return {
       root,
@@ -255,6 +260,7 @@ export async function readBranchDiff(
       diff,
       changed,
       ignoredFiles,
+      ...("skipped" in patches ? { skipped: patches.skipped } : {}),
     };
   } catch (error) {
     rethrowGitError(

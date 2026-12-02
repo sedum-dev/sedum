@@ -18,6 +18,7 @@ export * from "./step-executor.js";
 export * from "./provider.js";
 export * from "./provider-gate.js";
 export * from "./relevance.js";
+export * from "./relevance-scoring.js";
 export * from "./vision.js";
 export * from "./locator.js";
 export * from "./flow-types.js";

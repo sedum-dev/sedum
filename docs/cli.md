@@ -257,6 +257,13 @@ matches root lockfiles; `**/*.lock` also matches nested ones. Empty or invalid
 patterns, and `--affected-ignore` without `--affected`, are errors. Paths are
 filtered **before retained patches are read**, not merely before scoring.
 
+A change to the loaded Sedum config, or to a lockfile such as `pnpm-lock.yaml`,
+`package-lock.json`, `yarn.lock`, `Podfile.lock`, `go.sum`, or `Cargo.lock` in the
+project's directory, inside it, or in a directory above it, can change what every
+test does. Every test then runs with reason `run-all-file-changed`, and no provider
+call is made. A lockfile in a sibling project is scored like any other change.
+Ignore a lockfile with `--affected-ignore` to leave it out of selection instead.
+
 For an umbrella PR, deliberately exclude generated fixtures and documentation
 only after considering their runtime dependencies:
 
@@ -314,11 +321,17 @@ No diff means no API call and no test execution. When all paths are ignored,
 there is no provider call; forced tests still run, otherwise nothing runs.
 An empty relevance selection
 also executes nothing; both exit 0 with explicit output and create no run result.
-Invalid tests/modules, Git errors, retained binary/submodule changes, too many
-planned requests, or provider failures stop selection with exit 3, never silently becoming a
-successful empty selection. Ignored binary/submodule changes need no patches.
-The total retained UTF-8 patch ceiling is **16 MiB**, a provisional local memory
-guard, not a provider context limit; exceeding it stops before provider creation.
+Selection falls back to running tests rather than skipping them when it cannot
+score them. Retained binary or submodule changes, a retained patch over the
+**16 MiB** local memory guard, or more than 256 planned requests run every
+candidate with reason `selection-skipped`, without a provider call. A failed
+relevance call runs only the tests it asked about, with reason `scoring-failed`.
+After three failed calls, or one rate-limited call, no more calls start and the
+tests of unsent calls run as well. The terminal prints one line naming the
+fallback, and `--selection-only` JSON includes `runAllFile`, `skipped`, or
+`failure`. Invalid tests/modules, Git errors, and a rejected provider key or
+configuration still stop selection with exit 3, because running every test
+would hide a setup problem to fix. Ignored binary/submodule changes need no patches.
 
 Lossless chunks prefer complete files, then hunks, then lines; oversized lines
 split at Unicode code points without breaking surrogate pairs. Each piece
@@ -335,13 +348,15 @@ token per byte.
 All requests are preflighted before transmission. A test that leaves the diff
 less than 2,000 estimated tokens runs as `too-large-to-score` instead of being scored, so
 it never shrinks the chunks for other tests. More than **256 planned provider
-requests** fails before the first call. The latter is a provisional cost guard, not a spending budget.
-Chunking adds calls, tokens, receipts, latency, and potential cost. A failure in
-any chunk is fatal: no partial selection succeeds and no runner starts.
-Run without `--affected` if limits are exceeded; Sedum never automatically falls
-back to the full suite or silently truncates input. Only the individual tests
-too large to score are run without a score. The run deadline starts
+requests** runs every candidate as `selection-skipped` instead of calling the
+provider. The latter is a provisional cost guard, not a spending budget.
+Requests go out eight at a time, or fewer with a lower `--provider-concurrency`. Chunking adds calls, tokens, receipts, latency,
+and potential cost. Sedum never silently truncates input. The run deadline starts
 after selection; Ctrl-C can cancel selection itself.
+
+Selected tests start in order of their score, highest first, so the tests most
+relevant to the diff report early; forced and fallback tests count as 1. Reports keep
+the usual test order.
 
 **Keep full-suite CI; affected selection is not a mandatory CI gate.** Models can miss indirect dependencies, lack unchanged
 application source, and can be influenced by adversarial source text. Before

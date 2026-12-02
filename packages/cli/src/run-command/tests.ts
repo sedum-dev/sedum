@@ -37,6 +37,8 @@ interface SelectedTest {
   readonly file: string;
   readonly id: string;
   readonly blocking: boolean;
+  /** Higher starts first; see `RunCommandOptions.priority`. */
+  readonly priority?: number;
 }
 
 interface TestExecutionRequest {
@@ -111,10 +113,10 @@ export async function executeSelectedTests(
   const outcome: MutableOutcome = { operational: null, erroredTests: 0 };
   try {
     await runPool({
-      items: request.files,
+      items: startOrder(request.files),
       lanes,
       signal: request.signal,
-      run: (test, lane, ordinal) =>
+      run: ({ test, ordinal }, lane) =>
         runSelectedTest(
           request,
           resources,
@@ -127,6 +129,21 @@ export async function executeSelectedTests(
     await Promise.all(browsers.map((browser) => browser.recycle()));
   }
   return outcome;
+}
+
+/**
+ * The files with their selection position, highest priority first and stable
+ * within a priority, so the tests most relevant to the diff start first while each
+ * keeps its place in the report.
+ */
+function startOrder(files: readonly SelectedTest[]) {
+  return files
+    .map((test, ordinal) => ({ test, ordinal }))
+    .sort(
+      (a, b) =>
+        (b.test.priority ?? 0) - (a.test.priority ?? 0) ||
+        a.ordinal - b.ordinal,
+    );
 }
 
 /** The model that answers vision fallback requests, when vision is on. */

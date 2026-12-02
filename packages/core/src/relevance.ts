@@ -1,4 +1,10 @@
-import { ProviderError, type RelevanceTest } from "./provider.js";
+import type { RelevanceTest } from "./provider.js";
+
+/** Most requests one selection plans; a larger diff runs every test instead. */
+const MAX_REQUESTS = 256;
+
+/** The plan cannot fit the limits; the caller runs every candidate. */
+class Unplannable extends Error {}
 
 /** Pure shared policy; adapters supply their wire shape and limits. */
 export function relevanceQuestion(test: RelevanceTest) {
@@ -76,9 +82,8 @@ function* splitLine(part: Part, fits: (diff: string) => boolean) {
       else high = middle - 1;
     }
     if (!low)
-      throw new ProviderError(
-        "invalid-input",
-        "Diff metadata plus a test exceeds the relevance context budget; input was not truncated. Run the full suite.",
+      throw new Unplannable(
+        "diff metadata leaves no room for the diff next to the largest test",
       );
     yield context + points.slice(offset, offset + low).join("");
     offset += low;
@@ -89,11 +94,7 @@ function partition(diff: string, fits: (diff: string) => boolean): string[] {
   const output: string[] = [];
   const push = (text: string) => {
     output.push(text);
-    if (output.length > 256)
-      throw new ProviderError(
-        "invalid-input",
-        "Relevance selection exceeds the 256-request guard; input was not truncated. Run the full suite.",
-      );
+    if (output.length > MAX_REQUESTS) throw tooManyRequests();
   };
   let current = "";
   function append(part: Part): void {
@@ -148,6 +149,25 @@ export function estimateTokens(text: string): number {
   return tokens;
 }
 
+/** The requests that score a selection, and the tests they leave unscored. */
+export interface RelevancePlan<Request> {
+  readonly batches: {
+    request: Request;
+    indexes: number[];
+    chunkIndex: number;
+  }[];
+  /** Tests too large to score; callers run them rather than truncate them. */
+  readonly oversized: number[];
+  /** Why no test can be scored, such as a diff past the request cap; callers run every test. */
+  readonly skipped?: string;
+}
+
+function tooManyRequests() {
+  return new Unplannable(
+    `the diff needs more than ${MAX_REQUESTS} requests to score`,
+  );
+}
+
 /**
  * Limits are in estimated tokens. Costs add up per part: `makeRequest` must
  * put the diff in the request as a JSON string, and splitting serialized JSON
@@ -164,34 +184,25 @@ export function buildRelevanceBatches<Request>(
     /** Pair tokens a test must leave for the diff, its metadata and markers. */
     minDiff: number;
   },
-): {
-  batches: { request: Request; indexes: number[]; chunkIndex: number }[];
-  /** Tests too large to score; callers run them rather than truncate them. */
-  oversized: number[];
-} {
+): RelevancePlan<Request> {
   const questions = tests.map(relevanceQuestion);
   const cost = (value: unknown) => estimateTokens(JSON.stringify(value));
   const overhead = cost(makeRequest("", {}));
   const question = questions.map((value, index) =>
     cost({ [`test${index}`]: value }),
   );
-  const oversized: number[] = [];
-  const scored: number[] = [];
-  for (const index of tests.keys())
-    // A test that leaves the diff too little room would split it into many
-    // tiny chunks for every scored test, or into none at all.
-    (overhead + question[index]! > limits.pair - limits.minDiff
-      ? oversized
-      : scored
-    ).push(index);
-  const output: { request: Request; indexes: number[]; chunkIndex: number }[] =
-    [];
-  if (!scored.length || !diff) return { batches: output, oversized };
-  const largest = Math.max(...scored.map((index) => question[index]!));
+  const { oversized, scored, largest } = sizeTests(question, overhead, limits);
+  if (!scored.length || !diff) return { batches: [], oversized };
   const fits = (text: string) => overhead + cost(text) + largest <= limits.pair;
-  const diffs = fits(diff) ? [diff] : partition(diff, fits);
-  const push = (text: string, indexes: number[], chunkIndex: number) => {
-    output.push({
+  try {
+    const diffs = partition(diff, fits);
+    const groups = diffs.flatMap((text, chunkIndex) =>
+      groupQuestions(scored, question, overhead + cost(text), limits).map(
+        (indexes) => ({ text, indexes, chunkIndex }),
+      ),
+    );
+    if (groups.length > MAX_REQUESTS) throw tooManyRequests();
+    const batches = groups.map(({ text, indexes, chunkIndex }) => ({
       request: makeRequest(
         text,
         Object.fromEntries(
@@ -200,30 +211,56 @@ export function buildRelevanceBatches<Request>(
       ),
       indexes,
       chunkIndex,
-    });
-    if (output.length > 256)
-      throw new ProviderError(
-        "invalid-input",
-        "Relevance selection exceeds the 256-request guard; input was not truncated. Run the full suite.",
-      );
-  };
-  for (const [chunkIndex, text] of diffs.entries()) {
-    const base = overhead + cost(text);
-    let indexes: number[] = [];
-    let total = base;
-    for (const index of scored) {
-      if (
-        indexes.length + 1 > limits.questions ||
-        total + question[index]! > limits.batch
-      ) {
-        push(text, indexes, chunkIndex);
-        indexes = [];
-        total = base;
-      }
-      indexes.push(index);
-      total += question[index]!;
-    }
-    if (indexes.length) push(text, indexes, chunkIndex);
+    }));
+    return { batches, oversized };
+  } catch (error) {
+    if (!(error instanceof Unplannable)) throw error;
+    return { batches: [], oversized, skipped: error.message };
   }
-  return { batches: output, oversized };
+}
+
+/**
+ * Splits tests by whether they leave the diff `minDiff` tokens. A test that
+ * leaves it less would split the diff into many tiny chunks for every scored
+ * test, or into none at all.
+ */
+function sizeTests(
+  question: readonly number[],
+  overhead: number,
+  limits: { pair: number; minDiff: number },
+) {
+  const tooLarge = (index: number) =>
+    overhead + question[index]! > limits.pair - limits.minDiff;
+  const scored = [...question.keys()].filter((index) => !tooLarge(index));
+  return {
+    oversized: [...question.keys()].filter(tooLarge),
+    scored,
+    largest: Math.max(...scored.map((index) => question[index]!)),
+  };
+}
+
+/** Packs tests, in order, into requests within the batch and question limits. */
+function groupQuestions(
+  scored: readonly number[],
+  question: readonly number[],
+  base: number,
+  limits: { batch: number; questions: number },
+): number[][] {
+  const groups: number[][] = [];
+  let indexes: number[] = [];
+  let total = base;
+  for (const index of scored) {
+    if (
+      indexes.length + 1 > limits.questions ||
+      total + question[index]! > limits.batch
+    ) {
+      groups.push(indexes);
+      indexes = [];
+      total = base;
+    }
+    indexes.push(index);
+    total += question[index]!;
+  }
+  if (indexes.length) groups.push(indexes);
+  return groups;
 }

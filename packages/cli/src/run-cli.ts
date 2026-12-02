@@ -264,9 +264,14 @@ export async function runCli(
           exitCode = 3;
           return;
         }
+        /** Affected scores, so the tests most relevant to the diff start first. */
+        let priority = new Map<string, number>();
         if (options.affected) {
-          const { selectAffectedTests, AffectedSelectionError } =
-            await import("./affected-selection.js");
+          const {
+            selectAffectedTests,
+            selectionReport,
+            AffectedSelectionError,
+          } = await import("./affected-selection.js");
           const { ProviderError } = await import("@sedum-dev/core");
           writeErr(
             "Experimental selection sends the committed Git diff and complete test/module sources to the configured provider. Tracked local edits are refused. Full CI is still recommended.\n",
@@ -290,22 +295,20 @@ export async function runCli(
               ...(runtime.createRelevanceProvider
                 ? { createProvider: runtime.createRelevanceProvider }
                 : {}),
+              providerConcurrency: options.providerConcurrency,
             });
             paths = selection.tests
               .filter((test) => test.selected)
               .map((test) => test.file);
+            priority = new Map(
+              selection.tests.map((test) => [test.file, test.probability]),
+            );
             if (options.selectionOnly) {
               writeOut(`${JSON.stringify(selection, null, 2)}\n`);
               exitCode = 0;
               return;
             }
-            writeErr(
-              `Affected selection: ${paths.length}/${selection.tests.length} tests, threshold ${selection.threshold}, base ${selection.base}.\n`,
-            );
-            for (const test of selection.tests)
-              writeErr(
-                `${test.selected ? "RUN " : "SKIP"} ${test.probability.toFixed(4)} ${JSON.stringify(test.file)} (${test.reason})\n`,
-              );
+            writeErr(selectionReport(selection));
             if (!paths.length) {
               writeErr("No relevant tests selected; no tests were executed.\n");
               exitCode = 0;
@@ -373,6 +376,7 @@ export async function runCli(
             ? { onStrayRejection: runtime.onStrayRejection }
             : {}),
           paths,
+          priority,
           filters: {
             include: options.include,
             exclude: options.exclude,

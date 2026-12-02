@@ -10,6 +10,7 @@ export interface RunDiscovery {
     readonly file: string;
     readonly id: string;
     readonly blocking: boolean;
+    readonly priority: number;
   }[];
   readonly globalSelectedTests: number;
   readonly problems: NonNullable<RunResult["discoveryProblems"]>;
@@ -33,6 +34,7 @@ export async function discoverCommandTests(
     file: path.join(config.projectRoot, test.file),
     id: test.id,
     blocking: !test.tags.some((tag) => nonBlocking.includes(tag)),
+    priority: options.priority?.get(test.file) ?? 0,
   }));
   const problems = [
     ...selection.problems,

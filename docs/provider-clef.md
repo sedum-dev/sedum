@@ -97,11 +97,12 @@ context window: 30,000 for a diff plus one question and 60,000 per batch with
 `clef` (65,529 tokens), 22,000 for both with `clef-flash` (24,576 tokens), and
 **64 questions per Clef request**. The
 16 MiB retained patch guard is a provisional local memory limit; the ceiling
-of 256 planned provider requests is a provisional cost guard. Requests are all
-preflighted before the first call. A candidate whose complete source leaves
+of 256 planned provider requests is a provisional cost guard; past either, every
+candidate runs without a call. Requests are all preflighted before the first
+call and go out eight at a time. A candidate whose complete source leaves
 less than 2,000 estimated tokens for the diff is not sent; it runs as `too-large-to-score`.
-Any chunk failure is fatal, with no partial selection or automatic full-suite
-fallback. Every non-forced candidate is scored against every chunk; the maximum
+A failed call runs the tests it asked about; a rejected token or account stops
+selection. Every non-forced candidate is scored against every chunk; the maximum
 score is a heuristic, not a calibrated whole-PR probability. The default cutoff
 is 0.3. Chunking adds calls, tokens, latency, receipts, and possible costs,
 reported separately from execution. See [Git-diff selection](cli.md#experimental-git-diff-selection)

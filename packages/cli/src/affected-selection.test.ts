@@ -94,11 +94,14 @@ it("supports master, remote main, and explicit refs, and refuses invalid refs an
   await expect(readBranchDiff(root)).rejects.toThrow("Untracked");
 });
 
-it("refuses binary and submodule changes rather than scoring incomplete text", async () => {
+it("skips scoring for binary and submodule changes rather than scoring incomplete text", async () => {
   await fixture();
   await write("binary.dat", "\0binary");
   commit();
-  await expect(readBranchDiff(root)).rejects.toThrow("Binary or submodule");
+  await expect(readBranchDiff(root)).resolves.toMatchObject({
+    diff: "",
+    skipped: "binary or submodule changes cannot be scored",
+  });
   await rm(path.join(root, "binary.dat"));
   commit();
   git("clone", "--shared", root, "vendor");
@@ -109,7 +112,7 @@ it("refuses binary and submodule changes rather than scoring incomplete text", a
     `160000,${git("rev-parse", "HEAD")},vendor`,
   );
   git("commit", "-m", "add submodule");
-  await expect(readBranchDiff(root)).rejects.toThrow("Binary or submodule");
+  expect((await readBranchDiff(root)).skipped).toContain("submodule");
   expect(
     (await readBranchDiff(root, undefined, undefined, ["vendor"])).diff,
   ).toBe("");
@@ -356,6 +359,9 @@ it("routes affected selection through the configured Clef credentials only", asy
     "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef\nCLOUDFLARE_AUTH_TOKEN=clef-token\nTYPESAFE_API_KEY=jev-token\n",
   );
   await write(".git/info/exclude", ".env\n");
+  // A config change on the branch runs every test, so the config lands on the base.
+  commit();
+  git("branch", "-f", "main");
   await write("app.ts", "export const cartTotal = 99;\n");
   commit();
   const createProvider = vi.fn(() => ({
@@ -395,6 +401,9 @@ it("reports rejected Clef affected-selection credentials without leaking the tok
     "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef\nCLOUDFLARE_API_TOKEN=affected-sentinel-secret\n",
   );
   await write(".git/info/exclude", ".env\n");
+  // A config change on the branch runs every test, so the config lands on the base.
+  commit();
+  git("branch", "-f", "main");
   await write("app.ts", "export const cartTotal = 99;\n");
   commit();
   vi.stubEnv("CLOUDFLARE_AUTH_TOKEN", "");
@@ -755,7 +764,10 @@ it("streams retained patches above 2 MiB and refuses the total 16 MiB ceiling", 
   expect(diff.diff).toContain("b/c.ts");
   await write("huge.ts", "x\n".repeat(6_000_000));
   commit();
-  await expect(readBranchDiff(root)).rejects.toThrow("16 MiB guard");
+  await expect(readBranchDiff(root)).resolves.toMatchObject({
+    diff: "",
+    skipped: "the diff is over the 16 MiB guard",
+  });
 });
 
 it("keeps a sanitized 79-test/14-file umbrella suite and large excluded fixtures selectable", async () => {
