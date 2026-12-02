@@ -14,7 +14,8 @@
 - A failed relevance call runs only that call's tests (reason `scoring-failed`).
   After three failures, or one rate limit, no more calls start and unsent tests
   run too. A rejected key or configuration still exits 3.
-- Relevance calls go out eight at a time, and selected tests start highest score
+- Relevance calls go out eight at a time, or fewer with a lower
+  `--provider-concurrency`, and selected tests start highest score
   first.
 
 Core exports `scoreRelevancePlan` and `RELEVANCE_CONCURRENCY`;

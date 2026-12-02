@@ -133,7 +133,7 @@ export async function executeSelectedTests(
 
 /**
  * The files with their selection position, highest priority first and stable
- * within a priority, so the tests likeliest to fail start first while each
+ * within a priority, so the tests most relevant to the diff start first while each
  * keeps its place in the report.
  */
 function startOrder(files: readonly SelectedTest[]) {

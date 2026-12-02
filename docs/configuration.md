@@ -265,8 +265,9 @@ edits. Use a clean CI checkout, explicitly fetch `origin/main`, and pass
 `--base origin/main`; Sedum never fetches or merges automatically. The default
 selection cutoff is `--threshold 0.3`, separate from assertion `thresholds`.
 Chunk scores aggregate by maximum, not calibrated whole-PR probability.
-The 16 MiB retained patch and 256 planned request guards fail closed, alongside
-28,000-byte single-question and 56,000-byte batch limits (64 questions for Clef).
+Past the 16 MiB retained patch guard or 256 planned requests, every test runs
+without a provider call. Requests stay within estimated-token limits per
+question and per batch (64 questions for Clef), and go out eight at a time.
 See [Git-diff selection](cli.md#experimental-git-diff-selection) for lossless
 chunking, costs, receipts, and the unverified accuracy caveat. Keep full-suite
 CI; this experimental feature is not a mandatory gate.

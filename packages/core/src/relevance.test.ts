@@ -379,6 +379,69 @@ describe("scoreRelevancePlan", () => {
     ).rejects.toMatchObject({ code: "authentication" });
   });
 
+  it("fails selection on a configuration error, a bug, or cancellation, and starts nothing after cancellation", async () => {
+    for (const error of [
+      new ProviderError("configuration", "bad model"),
+      new TypeError("bug"),
+    ])
+      await expect(
+        scoreRelevancePlan(plan(3), 6, async (n) => {
+          if (n === 1) throw error;
+          return { call, scores: [0, 0] };
+        }),
+      ).rejects.toBe(error);
+    const controller = new AbortController();
+    const asked: number[] = [];
+    await expect(
+      scoreRelevancePlan(
+        plan(20),
+        40,
+        async (n) => {
+          asked.push(n);
+          if (n === 0) controller.abort();
+          await tick();
+          // An adapter that ignores the signal still finishes its call.
+          return { call, scores: [0, 0] };
+        },
+        { signal: controller.signal },
+      ),
+    ).rejects.toThrow();
+    // The aborting call was the only one to start.
+    expect(asked).toEqual([0]);
+  });
+
+  it("keeps receipts in plan order and counts only the chunks it sent", async () => {
+    const got = await scoreRelevancePlan(plan(4), 8, async (n) => {
+      // Later requests finish first.
+      await new Promise((resolve) => setTimeout(resolve, (4 - n) * 3));
+      return { call: { ...call, model: `m${n}` }, scores: [0, 0] };
+    });
+    expect(got.calls.map((receipt) => receipt.model)).toEqual([
+      "m0",
+      "m1",
+      "m2",
+      "m3",
+    ]);
+    const stopped = await scoreRelevancePlan(
+      {
+        batches: Array.from({ length: 12 }, (_, n) => ({
+          request: n,
+          indexes: [n],
+          chunkIndex: n,
+        })),
+        oversized: [],
+      },
+      12,
+      async (n) => {
+        if (n === 0) throw new ProviderError("rate-limited", "429");
+        await tick();
+        return { call, scores: [0] };
+      },
+    );
+    // Only the first eight of twelve chunks were sent before the rate limit.
+    expect(stopped.chunkCount).toBe(RELEVANCE_CONCURRENCY);
+  });
+
   it("passes a skipped plan through without asking", async () => {
     const ask = vi.fn();
     await expect(

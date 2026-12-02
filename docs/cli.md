@@ -262,7 +262,7 @@ A change to the loaded Sedum config, or to a lockfile such as `pnpm-lock.yaml`,
 project's directory, inside it, or in a directory above it, can change what every
 test does. Every test then runs with reason `run-all-file-changed`, and no provider
 call is made. A lockfile in a sibling project is scored like any other change.
-Ignore a lockfile with `--affected-ignore` to have it scored or skipped instead.
+Ignore a lockfile with `--affected-ignore` to leave it out of selection instead.
 
 For an umbrella PR, deliberately exclude generated fixtures and documentation
 only after considering their runtime dependencies:
@@ -350,12 +350,12 @@ less than 2,000 estimated tokens runs as `too-large-to-score` instead of being s
 it never shrinks the chunks for other tests. More than **256 planned provider
 requests** runs every candidate as `selection-skipped` instead of calling the
 provider. The latter is a provisional cost guard, not a spending budget.
-Requests go out eight at a time. Chunking adds calls, tokens, receipts, latency,
+Requests go out eight at a time, or fewer with a lower `--provider-concurrency`. Chunking adds calls, tokens, receipts, latency,
 and potential cost. Sedum never silently truncates input. The run deadline starts
 after selection; Ctrl-C can cancel selection itself.
 
 Selected tests start in order of their score, highest first, so the tests most
-likely to fail report early; forced and fallback tests count as 1. Reports keep
+relevant to the diff report early; forced and fallback tests count as 1. Reports keep
 the usual test order.
 
 **Keep full-suite CI; affected selection is not a mandatory CI gate.** Models can miss indirect dependencies, lack unchanged

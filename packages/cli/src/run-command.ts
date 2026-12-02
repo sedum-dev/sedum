@@ -20,8 +20,8 @@ export interface RunCommandOptions {
   readonly file?: string;
   readonly paths?: readonly string[];
   /**
-   * How likely each project-relative test file is to fail, as `--affected`
-   * scored it. Higher starts first; reports keep selection order.
+   * How relevant each project-relative test file is to the diff, as
+   * `--affected` scored it. Higher starts first; reports keep selection order.
    */
   readonly priority?: ReadonlyMap<string, number>;
   readonly filters?: RunFilters;

@@ -65,8 +65,11 @@ function scoresOf<Request>(
   const failure = progress.failures[0];
   return {
     probabilities: progress.probabilities,
-    calls: progress.calls,
-    chunkCount: new Set(plan.batches.map((batch) => batch.chunkIndex)).size,
+    // Receipts in plan order, whatever order the calls finished in.
+    calls: progress.calls.filter((call) => call !== undefined),
+    chunkCount: new Set(
+      plan.batches.slice(0, progress.next).map((batch) => batch.chunkIndex),
+    ).size,
     oversized: plan.oversized,
     unscored: [...progress.unscored].sort((a, b) => a - b),
     ...(plan.skipped ? { skipped: plan.skipped } : {}),
@@ -82,7 +85,8 @@ type Ask<Request> = (
 /** Shared by the workers of one `scoreRelevancePlan` call. */
 interface Progress {
   readonly probabilities: number[];
-  readonly calls: ProviderCall[];
+  /** Indexed by batch; unsent batches have none. */
+  readonly calls: (ProviderCall | undefined)[];
   readonly unscored: Set<number>;
   readonly failures: unknown[];
   fatal?: { error: unknown };
@@ -90,9 +94,13 @@ interface Progress {
   next: number;
 }
 
-/** No request starts after an error that fails selection, three failures, or a run-wide one. */
-function stopped(progress: Progress) {
+/**
+ * No request starts after cancellation, an error that fails selection, three
+ * failures, or a run-wide one.
+ */
+function stopped(progress: Progress, signal: AbortSignal | undefined) {
   return (
+    signal?.aborted === true ||
     progress.fatal !== undefined ||
     progress.failures.length >= MAX_FAILURES ||
     progress.failures.some(isRunWideProviderError)
@@ -105,11 +113,12 @@ async function work<Request>(
   progress: Progress,
   signal: AbortSignal | undefined,
 ) {
-  while (!stopped(progress) && progress.next < plan.batches.length) {
-    const { request, indexes } = plan.batches[progress.next++]!;
+  while (!stopped(progress, signal) && progress.next < plan.batches.length) {
+    const batch = progress.next++;
+    const { request, indexes } = plan.batches[batch]!;
     try {
       const { call, scores } = await ask(request, indexes);
-      progress.calls.push(call);
+      progress.calls[batch] = call;
       indexes.forEach((index, position) => {
         progress.probabilities[index] = Math.max(
           progress.probabilities[index]!,
@@ -117,7 +126,7 @@ async function work<Request>(
         );
       });
     } catch (error) {
-      progress.calls.push(unknownCostCall(error));
+      progress.calls[batch] = unknownCostCall(error);
       if (failsSelection(error, signal)) progress.fatal ??= { error };
       else progress.failures.push(error);
       for (const index of indexes) progress.unscored.add(index);
@@ -125,12 +134,16 @@ async function work<Request>(
   }
 }
 
-/** Cancellation, or a key or configuration the user has to fix. */
+/**
+ * Cancellation, a key or configuration the user has to fix, or an error that
+ * is not a provider's, such as a bug, which must not pass as a failed call.
+ */
 function failsSelection(error: unknown, signal: AbortSignal | undefined) {
   return (
     signal?.aborted === true ||
-    (error instanceof ProviderError &&
-      (error.code === "authentication" || error.code === "configuration"))
+    !(error instanceof ProviderError) ||
+    error.code === "authentication" ||
+    error.code === "configuration"
   );
 }
 

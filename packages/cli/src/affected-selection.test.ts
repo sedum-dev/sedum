@@ -485,6 +485,51 @@ it("runs every test without the model on a lockfile change, a skipped plan, or a
   ]);
 });
 
+it("names the fallback in the terminal and runs the failed call's tests", async () => {
+  await fixture();
+  await write("app.ts", "changed\n");
+  commit();
+  const recorder = new RunRecorder(async () => undefined, "affected-test");
+  await recorder.start();
+  await recorder.finish(null);
+  const executeRun = vi.fn(async () => ({
+    result: recorder.snapshot,
+    artifacts: {
+      progressPath: "progress.json",
+      resultPath: "result.json",
+      authoritative: true,
+    },
+    diagnostic: null,
+  }));
+  const output = await runCli(["run", "--affected"], "test", {
+    cwd: root,
+    executeRun,
+    createRelevanceProvider: () => ({
+      scoreRelevance: async () => ({
+        probabilities: [0.9, 0],
+        calls: [],
+        unscored: [1],
+        failure: "Jev timed out",
+      }),
+    }),
+  });
+  expect(output.stderr).toContain(
+    "Affected selection: 2/2 tests, threshold 0.3, base refs/heads/main.\n" +
+      "Some relevance calls failed, so their tests run: Jev timed out\n" +
+      'RUN  0.9000 "tests/cart.test.yaml" (model)\n' +
+      'RUN  1.0000 "tests/profile.test.yaml" (scoring-failed)\n',
+  );
+  expect(executeRun).toHaveBeenCalledWith(
+    expect.objectContaining({
+      paths: ["tests/cart.test.yaml", "tests/profile.test.yaml"],
+      priority: new Map([
+        ["tests/cart.test.yaml", 0.9],
+        ["tests/profile.test.yaml", 1],
+      ]),
+    }),
+  );
+});
+
 it("does not call Jev or execute the full suite when the diff or selection is empty", async () => {
   await fixture();
   const scoreRelevance = vi.fn(async () => ({
