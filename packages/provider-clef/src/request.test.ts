@@ -6,6 +6,7 @@ import {
   buildResolverRequest,
 } from "./request.js";
 import { buildRelevanceRequests } from "./relevance.js";
+import { estimateTokens } from "@sedum-dev/core";
 import type { ResolverCandidates, ResolverCandidate } from "@sedum-dev/core";
 
 const candidate = (id = "save"): ResolverCandidate => ({
@@ -166,7 +167,7 @@ describe("Clef request limits", () => {
         );
     }
   });
-  it("splits relevance at 64/65 questions and byte limits without truncating input", () => {
+  it("splits relevance at 64/65 questions and token limits without truncating input", () => {
     const tests = Array.from({ length: 65 }, (_, i) => ({
       file: `${i}.test.yaml`,
       source: "click Save",
@@ -191,7 +192,7 @@ describe("Clef request limits", () => {
         (c) => c.indexes,
       ),
     ).toEqual([[0, 1], [2]]);
-    const longDiff = "x".repeat(28000);
+    const longDiff = "x".repeat(40_000);
     const split = buildRelevanceRequests(longDiff, tests, "clef").batches;
     expect(
       new Set(split.map((chunk) => chunk.chunkIndex)).size,
@@ -205,8 +206,19 @@ describe("Clef request limits", () => {
         .join(""),
     ).toBe(longDiff);
     for (const chunk of split)
-      expect(
-        Buffer.byteLength(JSON.stringify(chunk.request)),
-      ).toBeLessThanOrEqual(56_000);
+      expect(estimateTokens(JSON.stringify(chunk.request))).toBeLessThanOrEqual(
+        60_000,
+      );
+    // clef-flash has a 24,576-token window, so a whole request stays under it.
+    const medium = large.map((t) => ({ ...t, source: "x".repeat(8_000) }));
+    const flash = buildRelevanceRequests(longDiff, medium, "clef-flash");
+    expect(flash.oversized).toEqual([]);
+    expect(new Set(flash.batches.flatMap((chunk) => chunk.indexes))).toEqual(
+      new Set([0, 1, 2]),
+    );
+    for (const chunk of flash.batches)
+      expect(estimateTokens(JSON.stringify(chunk.request))).toBeLessThanOrEqual(
+        22_000,
+      );
   });
 });

@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { buildRelevanceBatches } from "./relevance.js";
+import {
+  buildRelevanceBatches,
+  estimateTokens,
+  relevanceQuestion,
+} from "./relevance.js";
 
 const test = { file: "suite.test.ts", source: "complete source", modules: [] };
 const request = (diff: string, questions: Record<string, unknown>) => ({
@@ -10,6 +14,12 @@ const limits = { pair: 1800, batch: 3600, questions: 64, minDiff: 200 };
 const batchesOf = (
   ...args: Parameters<typeof buildRelevanceBatches<ReturnType<typeof request>>>
 ) => buildRelevanceBatches(...args).batches;
+const cost = (value: unknown) => estimateTokens(JSON.stringify(value));
+/** Budget cost of one test with `diff`: request, diff and question add up. */
+const pairCost = (diff: string, candidate: typeof test) =>
+  cost(request("", {})) +
+  cost(diff) +
+  cost({ test0: relevanceQuestion(candidate) });
 const build = (diff: string) => batchesOf(diff, [test], request, limits);
 
 it("keeps a small diff intact and includes complete test/module source", () => {
@@ -51,9 +61,9 @@ it("preserves every change across files, hunks and line splits with path context
   for (const line of lines) expect(wire.split(line)).toHaveLength(2);
   expect(wire).toContain(second);
   for (const chunk of chunks) {
-    expect(
-      Buffer.byteLength(JSON.stringify(chunk.request)),
-    ).toBeLessThanOrEqual(limits.pair);
+    expect(estimateTokens(JSON.stringify(chunk.request))).toBeLessThanOrEqual(
+      limits.pair,
+    );
     if (chunk.request.diff.includes("+change-")) {
       expect(chunk.request.diff).toContain("b/cart.ts");
       expect(chunk.request.diff).toContain(hunk);
@@ -71,27 +81,26 @@ it("splits a giant escaped Unicode line without dropping payload or cutting a su
     .join("");
   expect(restored).toBe(original);
   for (const chunk of chunks) {
-    expect(
-      Buffer.byteLength(JSON.stringify(chunk.request)),
-    ).toBeLessThanOrEqual(limits.pair);
+    expect(estimateTokens(JSON.stringify(chunk.request))).toBeLessThanOrEqual(
+      limits.pair,
+    );
     expect(chunk.request.diff).not.toMatch(
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u,
     );
   }
 });
 
-it("honors pair and batch byte boundaries and the independent question cap", () => {
+it("honors pair and batch token boundaries and the independent question cap", () => {
   const diff = "a".repeat(30);
-  const baseline = build(diff)[0]!.request;
-  const bytes = Buffer.byteLength(JSON.stringify(baseline));
+  const exact = pairCost(diff, test);
   expect(
-    batchesOf(diff, [test], request, { ...limits, minDiff: 0, pair: bytes }),
+    batchesOf(diff, [test], request, { ...limits, minDiff: 0, pair: exact }),
   ).toHaveLength(1);
   expect(
     batchesOf(diff, [test], request, {
       ...limits,
       minDiff: 0,
-      pair: bytes - 1,
+      pair: exact - 1,
     }).length,
   ).toBeGreaterThan(1);
   const many = Array.from({ length: 65 }, (_, i) => ({
@@ -110,8 +119,7 @@ it("honors pair and batch byte boundaries and the independent question cap", () 
   );
   expect(
     batchesOf("diff", many.slice(0, 4), request, limits).every(
-      (chunk) =>
-        Buffer.byteLength(JSON.stringify(chunk.request)) <= limits.batch,
+      (chunk) => estimateTokens(JSON.stringify(chunk.request)) <= limits.batch,
     ),
   ).toBe(true);
 });
@@ -123,7 +131,7 @@ it("refuses impossible diff/context pairs and more than 256 preflight requests",
       ...limits,
       minDiff: 0,
       pair:
-        Buffer.byteLength(
+        estimateTokens(
           JSON.stringify(
             request("", { test0: build("x")[0]!.request.questions.test0 }),
           ),
@@ -189,21 +197,16 @@ it("sets aside a test too large to score instead of refusing the whole selection
 });
 
 it("sets aside a test that leaves the diff less than its minimum room", () => {
+  // The room a test leaves is what its diff string, quotes included, may use.
   const room = (candidate: typeof test) =>
-    limits.pair -
-    (Buffer.byteLength(
-      JSON.stringify(
-        buildRelevanceBatches("x", [candidate], request, {
-          ...limits,
-          pair: 100_000,
-        }).batches[0]!.request,
-      ),
-    ) -
-      1);
-  // Size one test to leave exactly minDiff bytes of the pair for the diff.
+    limits.pair - pairCost("", candidate) + cost("");
+  // Size one test to leave exactly minDiff tokens of the pair for the diff.
+  // Each extra letter of a long run costs one token.
   const sized = (extra: number) => ({
     ...test,
-    source: "a".repeat(room({ ...test, source: "" }) - limits.minDiff + extra),
+    source: "a".repeat(
+      room({ ...test, source: "a".repeat(30) }) - limits.minDiff + 30 + extra,
+    ),
   });
   const fits = sized(0);
   const over = sized(1);
@@ -221,4 +224,28 @@ it("sets aside a test that leaves the diff less than its minimum room", () => {
   expect(set.batches).toEqual([
     expect.objectContaining({ indexes: [1], chunkIndex: 0 }),
   ]);
+});
+
+it("never estimates fewer tokens than Jev and Clef counted for dense content", () => {
+  const bytes = Array.from(
+    { length: 30_000 },
+    (_, i) => (i * 2654435761) % 256,
+  );
+  // The lowest bytes per token either provider reported, 2026-12-02.
+  const measured: [string, string, number][] = [
+    ["hex", Buffer.from(bytes).toString("hex"), 1.17],
+    ["base64", Buffer.from(bytes).toString("base64"), 1.46],
+    ["emoji", "🪴🚀✅❌🔥".repeat(3_000), 1.61],
+    ["letters", "qWeRtYuIoPaSdFgHjKlZxCvBnM".repeat(1_000), 1.65],
+  ];
+  for (const [name, sample, bytesPerToken] of measured) {
+    const json = JSON.stringify(sample);
+    expect({ name, estimate: estimateTokens(json) }).toEqual({
+      name,
+      estimate: expect.toSatisfy(
+        (estimate: number) =>
+          estimate >= Buffer.byteLength(json) / bytesPerToken,
+      ),
+    });
+  }
 });
