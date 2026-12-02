@@ -9,6 +9,7 @@ import {
   cooldownDelay,
   parseRetryAfter,
   goalOperations,
+  scoreRelevancePlan,
 } from "@sedum-dev/core";
 import type {
   ClassificationProvider,
@@ -522,43 +523,30 @@ export class ClefAdapter
     tests: Parameters<RelevanceProvider["scoreRelevance"]>[1],
     options?: ProviderCallOptions,
   ) {
-    const { batches: chunks, oversized } = buildRelevanceRequests(
-      diff,
-      tests,
-      this.model,
+    return scoreRelevancePlan(
+      buildRelevanceRequests(diff, tests, this.model),
+      tests.length,
+      async (request, indexes) => {
+        const got = await this.ask(request, options);
+        const call = this.complete(got.response, got.meta);
+        try {
+          const a = answersOf(got.response),
+            keys = indexes.map((i) => `test${i}`);
+          if (
+            Object.keys(a).length !== keys.length ||
+            Object.keys(a).some((k) => !keys.includes(k))
+          )
+            throw new ProviderError(
+              "invalid-response",
+              "Relevance answer keys do not match the tests.",
+            );
+          return { call, scores: keys.map((key) => validateNoul(a[key])) };
+        } catch (error) {
+          throw responseError(error, call);
+        }
+      },
+      options,
     );
-    const probabilities: number[] = tests.map(() => 0);
-    const calls: ReturnType<typeof validateCall>[] = [];
-    for (const chunk of chunks) {
-      const got = await this.ask(chunk.request, options);
-      const call = this.complete(got.response, got.meta);
-      calls.push(call);
-      try {
-        const a = answersOf(got.response),
-          keys = chunk.indexes.map((i) => `test${i}`);
-        if (
-          Object.keys(a).length !== keys.length ||
-          Object.keys(a).some((k) => !keys.includes(k))
-        )
-          throw new ProviderError(
-            "invalid-response",
-            "Relevance answer keys do not match the tests.",
-          );
-        for (const i of chunk.indexes)
-          probabilities[i] = Math.max(
-            probabilities[i]!,
-            validateNoul(a[`test${i}`]),
-          );
-      } catch (error) {
-        throw responseError(error, call);
-      }
-    }
-    return {
-      probabilities,
-      calls,
-      chunkCount: new Set(chunks.map((chunk) => chunk.chunkIndex)).size,
-      oversized,
-    };
   }
   async classifyBatch(
     sentences: readonly string[],

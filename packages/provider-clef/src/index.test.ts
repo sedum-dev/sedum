@@ -192,7 +192,7 @@ describe("ClefAdapter", () => {
     });
   });
 
-  it("preserves abstention and rejects missing item and unexpected relevance/classification answers", async () => {
+  it("preserves abstention, rejects missing item and classification answers, and leaves unanswered relevance unscored", async () => {
     const fetch = vi.fn(async () =>
       envelope({ target: distribution("none", ["save", "none"]) }),
     );
@@ -235,7 +235,7 @@ describe("ClefAdapter", () => {
       adapter.scoreRelevance("diff", [
         { file: "x", source: "test", modules: [] },
       ]),
-    ).rejects.toMatchObject({ code: "invalid-response" });
+    ).resolves.toMatchObject({ unscored: [0] });
   });
 
   it("supports judge, item verification, relevance, and goal heads", async () => {

@@ -19,6 +19,11 @@ export interface RunCommandOptions {
   readonly onStrayRejection?: (message: string) => void;
   readonly file?: string;
   readonly paths?: readonly string[];
+  /**
+   * How likely each project-relative test file is to fail, as `--affected`
+   * scored it. Higher starts first; reports keep selection order.
+   */
+  readonly priority?: ReadonlyMap<string, number>;
   readonly filters?: RunFilters;
   /**
    * `--non-blocking-labels`: tests with any of these tags run and are

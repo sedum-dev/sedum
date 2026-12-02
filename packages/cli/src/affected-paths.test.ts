@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
-import { affectedPathIgnored, validAffectedGlob } from "./affected-paths.js";
+import {
+  affectedPathIgnored,
+  runAllChange,
+  validAffectedGlob,
+} from "./affected-paths.js";
 
 it.each([
   "",
@@ -40,3 +44,41 @@ it("matches root-relative paths, nested locks, directory descendants and dotfile
   expect(affectedPathIgnored("[pattern].ts", ["[[]pattern].ts"])).toBe(true);
   expect(affectedPathIgnored("app.ts", [])).toBe(false);
 });
+
+it.each([
+  // [changed, project, config, expected]
+  [["pnpm-lock.yaml"], "apps/web", null, "pnpm-lock.yaml"],
+  [
+    ["apps/web/package-lock.json"],
+    "apps/web",
+    null,
+    "apps/web/package-lock.json",
+  ],
+  [
+    ["apps/web/ios/Podfile.lock"],
+    "apps/web",
+    null,
+    "apps/web/ios/Podfile.lock",
+  ],
+  [["apps/yarn.lock"], "apps/web", null, "apps/yarn.lock"],
+  [["apps/admin/pnpm-lock.yaml"], "apps/web", null, undefined],
+  [["apps/webby/pnpm-lock.yaml"], "apps/web", null, undefined],
+  [["apps/admin/pnpm-lock.yaml"], "", null, "apps/admin/pnpm-lock.yaml"],
+  [
+    ["src/app.ts", "e2e/sedum.config.yaml"],
+    "e2e",
+    "e2e/sedum.config.yaml",
+    "e2e/sedum.config.yaml",
+  ],
+  [
+    ["other/sedum.config.yaml", "src/lockfile.ts"],
+    "e2e",
+    "e2e/sedum.config.yaml",
+    undefined,
+  ],
+] as const)(
+  "runs every test for %j in project %j with config %j",
+  (changed, project, config, expected) => {
+    expect(runAllChange(changed, project, config)).toBe(expected);
+  },
+);

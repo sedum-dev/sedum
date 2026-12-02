@@ -94,11 +94,14 @@ it("supports master, remote main, and explicit refs, and refuses invalid refs an
   await expect(readBranchDiff(root)).rejects.toThrow("Untracked");
 });
 
-it("refuses binary and submodule changes rather than scoring incomplete text", async () => {
+it("skips scoring for binary and submodule changes rather than scoring incomplete text", async () => {
   await fixture();
   await write("binary.dat", "\0binary");
   commit();
-  await expect(readBranchDiff(root)).rejects.toThrow("Binary or submodule");
+  await expect(readBranchDiff(root)).resolves.toMatchObject({
+    diff: "",
+    skipped: "binary or submodule changes cannot be scored",
+  });
   await rm(path.join(root, "binary.dat"));
   commit();
   git("clone", "--shared", root, "vendor");
@@ -109,7 +112,7 @@ it("refuses binary and submodule changes rather than scoring incomplete text", a
     `160000,${git("rev-parse", "HEAD")},vendor`,
   );
   git("commit", "-m", "add submodule");
-  await expect(readBranchDiff(root)).rejects.toThrow("Binary or submodule");
+  expect((await readBranchDiff(root)).skipped).toContain("submodule");
   expect(
     (await readBranchDiff(root, undefined, undefined, ["vendor"])).diff,
   ).toBe("");
@@ -356,6 +359,9 @@ it("routes affected selection through the configured Clef credentials only", asy
     "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef\nCLOUDFLARE_AUTH_TOKEN=clef-token\nTYPESAFE_API_KEY=jev-token\n",
   );
   await write(".git/info/exclude", ".env\n");
+  // A config change on the branch runs every test, so the config lands on the base.
+  commit();
+  git("branch", "-f", "main");
   await write("app.ts", "export const cartTotal = 99;\n");
   commit();
   const createProvider = vi.fn(() => ({
@@ -395,6 +401,9 @@ it("reports rejected Clef affected-selection credentials without leaking the tok
     "CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef\nCLOUDFLARE_API_TOKEN=affected-sentinel-secret\n",
   );
   await write(".git/info/exclude", ".env\n");
+  // A config change on the branch runs every test, so the config lands on the base.
+  commit();
+  git("branch", "-f", "main");
   await write("app.ts", "export const cartTotal = 99;\n");
   commit();
   vi.stubEnv("CLOUDFLARE_AUTH_TOKEN", "");
@@ -420,6 +429,60 @@ it("reports rejected Clef affected-selection credentials without leaking the tok
   expect(error.message).toContain("CLOUDFLARE_API_TOKEN");
   expect(error.message).not.toContain("TYPESAFE_API_KEY");
   expect(error.message).not.toContain("affected-sentinel-secret");
+});
+
+it("runs every test without the model on a lockfile change, a skipped plan, or a failed call", async () => {
+  await fixture();
+  const scoreRelevance = vi.fn(async () => ({
+    probabilities: [0, 0],
+    calls: [],
+  }));
+  const select = () =>
+    selectAffectedTests({
+      cwd: root,
+      paths: [],
+      filters: {},
+      threshold: 0.5,
+      createProvider: () => ({ scoreRelevance }),
+    });
+  const reasons = (selection: Awaited<ReturnType<typeof select>>) =>
+    selection.tests.map((test) => [test.selected, test.reason]);
+  await write("pnpm-lock.yaml", "lockfileVersion: 9\n");
+  await write("app.ts", "export const cartTotal = 99;\n");
+  commit();
+  const locked = await select();
+  expect(scoreRelevance).not.toHaveBeenCalled();
+  expect(locked.runAllFile).toBe("pnpm-lock.yaml");
+  expect(reasons(locked)).toEqual([
+    [true, "run-all-file-changed"],
+    [true, "run-all-file-changed"],
+  ]);
+  git("branch", "-f", "main");
+  await write("app.ts", "export const cartTotal = 7;\n");
+  commit();
+  scoreRelevance.mockResolvedValueOnce({
+    probabilities: [0, 0],
+    calls: [],
+    skipped: "the diff needs more than 256 requests to score",
+  } as never);
+  const capped = await select();
+  expect(capped.skipped).toContain("256 requests");
+  expect(reasons(capped)).toEqual([
+    [true, "selection-skipped"],
+    [true, "selection-skipped"],
+  ]);
+  scoreRelevance.mockResolvedValueOnce({
+    probabilities: [0, 0.1],
+    calls: [],
+    unscored: [0],
+    failure: "Jev returned an invalid answer",
+  } as never);
+  const failed = await select();
+  expect(failed.failure).toBe("Jev returned an invalid answer");
+  expect(failed.tests).toMatchObject([
+    { file: "tests/cart.test.yaml", selected: true, reason: "scoring-failed" },
+    { file: "tests/profile.test.yaml", selected: false, probability: 0.1 },
+  ]);
 });
 
 it("does not call Jev or execute the full suite when the diff or selection is empty", async () => {
@@ -755,7 +818,10 @@ it("streams retained patches above 2 MiB and refuses the total 16 MiB ceiling", 
   expect(diff.diff).toContain("b/c.ts");
   await write("huge.ts", "x\n".repeat(6_000_000));
   commit();
-  await expect(readBranchDiff(root)).rejects.toThrow("16 MiB guard");
+  await expect(readBranchDiff(root)).resolves.toMatchObject({
+    diff: "",
+    skipped: "the diff is over the 16 MiB guard",
+  });
 });
 
 it("keeps a sanitized 79-test/14-file umbrella suite and large excluded fixtures selectable", async () => {

@@ -56,7 +56,7 @@ it.each([
   { test0: { type: "noul", noul: 0.9 }, test1: { type: "noul", noul: "0" } },
   { test0: { type: "noul", noul: 0.9 }, test1: { type: "choice", noul: 0 } },
 ])(
-  "rejects incomplete or malformed answers instead of silently skipping tests",
+  "leaves tests unscored on incomplete or malformed answers instead of silently skipping them",
   async (answers) => {
     const provider = new TypeSafeAdapter({
       apiKey: "test-key",
@@ -70,7 +70,9 @@ it.each([
           { headers: { "content-type": "application/json" } },
         ),
     });
-    await expect(provider.scoreRelevance("diff", tests)).rejects.toThrow();
+    const got = await provider.scoreRelevance("diff", tests);
+    expect(got.unscored).toEqual([0, 1]);
+    expect(got.failure).toBeTruthy();
   },
 );
 
@@ -104,7 +106,7 @@ it("batches by token budget without dropping or truncating tests and preflights 
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("scores every diff chunk, takes max rather than last/noisy-OR, and records every call", async () => {
+it("scores every diff chunk, takes max rather than last/noisy-OR, records every call, and leaves a failed chunk's tests unscored", async () => {
   const diff = Array.from(
     { length: 3 },
     (_, i) =>
@@ -153,8 +155,9 @@ it("scores every diff chunk, takes max rather than last/noisy-OR, and records ev
       ),
   );
   fetch.mockClear();
-  await expect(provider.scoreRelevance(diff, source)).rejects.toMatchObject({
-    code: "invalid-response",
-  });
-  expect(fetch).toHaveBeenCalledTimes(2);
+  const partial = await provider.scoreRelevance(diff, source);
+  expect(partial).toMatchObject({ unscored: [0], chunkCount: 3 });
+  expect(partial.failure).toBeTruthy();
+  expect(partial.calls).toHaveLength(3);
+  expect(fetch).toHaveBeenCalledTimes(3);
 });

@@ -250,6 +250,26 @@ describe("parallel sedum run", () => {
     expect(runExitCode(output.result, false)).toBe(0);
   });
 
+  it("starts the likeliest tests to fail first and still reports them in selection order", async () => {
+    const names = await project(5);
+    const started: string[] = [];
+    state.behavior = async (file) => {
+      started.push(path.basename(file));
+      return "passed";
+    };
+    const output = await executeRunCommand({
+      ...base,
+      paths: names,
+      priority: new Map([
+        [names[1]!, 0.2],
+        [names[3]!, 0.9],
+        [names[4]!, 0.2],
+      ]),
+    });
+    expect(started).toEqual([names[3], names[1], names[4], names[0], names[2]]);
+    expect(output.result.tests.map((test) => test.file)).toEqual(names);
+  });
+
   it("defaults to one lane and caps auto at half the cores", async () => {
     const names = await project(6);
     const serial = await executeRunCommand({ ...base, paths: names });

@@ -93,6 +93,12 @@ export interface RelevanceProvider {
     readonly chunkCount?: number;
     /** Indexes of tests too large to score; the caller runs them. */
     readonly oversized?: readonly number[];
+    /** Indexes of tests a failed or unsent call left unscored; the caller runs them. */
+    readonly unscored?: readonly number[];
+    /** Why no test could be scored, such as a diff past the request cap; the caller runs every test. */
+    readonly skipped?: string;
+    /** The first failed call's message, when some calls failed. */
+    readonly failure?: string;
   }>;
 }
 

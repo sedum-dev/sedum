@@ -1,9 +1,14 @@
-import { expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ProviderError } from "./provider.js";
 import {
   buildRelevanceBatches,
   estimateTokens,
   relevanceQuestion,
 } from "./relevance.js";
+import {
+  RELEVANCE_CONCURRENCY,
+  scoreRelevancePlan,
+} from "./relevance-scoring.js";
 
 const test = { file: "suite.test.ts", source: "complete source", modules: [] };
 const request = (diff: string, questions: Record<string, unknown>) => ({
@@ -124,10 +129,24 @@ it("honors pair and batch token boundaries and the independent question cap", ()
   ).toBe(true);
 });
 
-it("refuses impossible diff/context pairs and more than 256 preflight requests", () => {
-  expect(() => build("x".repeat(400_000))).toThrow("256-request");
-  expect(() =>
-    batchesOf("longer than allowance", [test], request, {
+it("skips scoring for impossible diff/context pairs and more than 256 requests", () => {
+  const skipped = (plan: ReturnType<typeof buildRelevanceBatches>) => ({
+    batches: plan.batches.length,
+    skipped: plan.skipped,
+  });
+  expect(
+    skipped(
+      buildRelevanceBatches("x".repeat(400_000), [test], request, limits),
+    ),
+  ).toEqual({
+    batches: 0,
+    skipped: "the diff needs more than 256 requests to score",
+  });
+  const tight = buildRelevanceBatches(
+    "longer than allowance",
+    [test],
+    request,
+    {
       ...limits,
       minDiff: 0,
       pair:
@@ -136,18 +155,25 @@ it("refuses impossible diff/context pairs and more than 256 preflight requests",
             request("", { test0: build("x")[0]!.request.questions.test0 }),
           ),
         ) + 2,
-    }),
-  ).toThrow("not truncated");
+    },
+  );
+  expect(tight.batches).toEqual([]);
+  expect(tight.skipped).toBeTruthy();
   const many = Array.from({ length: 257 }, () => test);
+  const full = buildRelevanceBatches("diff", many.slice(0, 256), request, {
+    ...limits,
+    questions: 1,
+  });
+  expect(full.batches).toHaveLength(256);
+  expect(full.skipped).toBeUndefined();
   expect(
-    batchesOf("diff", many.slice(0, 256), request, {
-      ...limits,
-      questions: 1,
-    }),
-  ).toHaveLength(256);
-  expect(() =>
-    batchesOf("diff", many, request, { ...limits, questions: 1 }),
-  ).toThrow("256-request");
+    skipped(
+      buildRelevanceBatches("diff", many, request, { ...limits, questions: 1 }),
+    ),
+  ).toEqual({
+    batches: 0,
+    skipped: "the diff needs more than 256 requests to score",
+  });
 });
 
 it("keeps multiple hunks and a non-newline tail intact", () => {
@@ -248,4 +274,126 @@ it("never estimates fewer tokens than Jev and Clef counted for dense content", (
       ),
     });
   }
+});
+
+describe("scoreRelevancePlan", () => {
+  const call = {
+    requestedModel: "m",
+    model: "m",
+    attempts: 1,
+    usage: { inputTokens: 1, outputTokens: 0 },
+    rate: null,
+    successfulResponseCostUsd: null,
+    totalCostUsd: null,
+  };
+  /** Batch `n` asks about tests `2n` and `2n + 1`. */
+  const plan = (count: number) => ({
+    batches: Array.from({ length: count }, (_, n) => ({
+      request: n,
+      indexes: [2 * n, 2 * n + 1],
+      chunkIndex: n % 3,
+    })),
+    oversized: [],
+  });
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
+
+  it("sends at most eight requests at a time and keeps each test's highest score", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const shared = {
+      batches: [0, 1, 2].map((n) => ({
+        request: n,
+        indexes: [0],
+        chunkIndex: n,
+      })),
+      oversized: [],
+    };
+    const got = await scoreRelevancePlan(shared, 1, async (n) => {
+      await tick();
+      return { call, scores: [[0.2, 0.9, 0.4][n]!] };
+    });
+    expect(got).toMatchObject({
+      probabilities: [0.9],
+      unscored: [],
+      chunkCount: 3,
+    });
+    const many = await scoreRelevancePlan(plan(20), 40, async (n) => {
+      peak = Math.max(peak, ++inFlight);
+      await tick();
+      inFlight--;
+      return { call, scores: [n / 100, 0] };
+    });
+    expect(peak).toBe(RELEVANCE_CONCURRENCY);
+    expect(many.calls).toHaveLength(20);
+    expect(many.probabilities[38]).toBe(0.19);
+    expect(many.failure).toBeUndefined();
+  });
+
+  it("leaves only a failed request's tests unscored, and stops after three failures", async () => {
+    const asked: number[] = [];
+    const failing = (bad: (n: number) => boolean) => async (n: number) => {
+      asked.push(n);
+      if (bad(n))
+        throw new ProviderError("invalid-response", `bad answer ${n}\nmore`);
+      await tick();
+      return { call, scores: [0.5, 0.5] };
+    };
+    const two = await scoreRelevancePlan(
+      plan(12),
+      24,
+      failing((n) => n === 1 || n === 4),
+    );
+    expect(two.unscored).toEqual([2, 3, 8, 9]);
+    expect(two.failure).toBe("bad answer 1");
+    expect(two.calls).toHaveLength(12);
+    expect(two.probabilities[0]).toBe(0.5);
+    asked.length = 0;
+    const three = await scoreRelevancePlan(
+      plan(12),
+      24,
+      failing((n) => n < 3),
+    );
+    // Eight start together; the first two failures free workers for 8 and 9, and
+    // nothing starts after the third.
+    expect(asked).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(three.unscored).toEqual([0, 1, 2, 3, 4, 5, 20, 21, 22, 23]);
+    expect(three.calls).toHaveLength(10);
+  });
+
+  it("stops at once on a rate limit and still fails selection on rejected credentials", async () => {
+    const asked: number[] = [];
+    const limited = await scoreRelevancePlan(plan(12), 24, async (n) => {
+      asked.push(n);
+      if (n === 0) throw new ProviderError("rate-limited", "429");
+      await tick();
+      return { call, scores: [0, 0] };
+    });
+    expect(asked).toHaveLength(8);
+    expect(limited.unscored).toHaveLength(2 + 8);
+    expect(limited.failure).toBe("429");
+    await expect(
+      scoreRelevancePlan(plan(3), 6, async (n) => {
+        if (n === 1) throw new ProviderError("authentication", "rejected key");
+        return { call, scores: [0, 0] };
+      }),
+    ).rejects.toMatchObject({ code: "authentication" });
+  });
+
+  it("passes a skipped plan through without asking", async () => {
+    const ask = vi.fn();
+    await expect(
+      scoreRelevancePlan(
+        { batches: [], oversized: [1], skipped: "too many" },
+        2,
+        ask,
+      ),
+    ).resolves.toMatchObject({
+      probabilities: [0, 0],
+      calls: [],
+      oversized: [1],
+      unscored: [],
+      skipped: "too many",
+    });
+    expect(ask).not.toHaveBeenCalled();
+  });
 });

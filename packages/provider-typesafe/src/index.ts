@@ -4,7 +4,11 @@ import {
   type Fetch,
   type SystemOneRequest,
 } from "@typesafe-ai/sdk";
-import { ClassificationBatchError, ProviderError } from "@sedum-dev/core";
+import {
+  ClassificationBatchError,
+  ProviderError,
+  scoreRelevancePlan,
+} from "@sedum-dev/core";
 import type {
   ClassificationProvider,
   InspectedPage,
@@ -641,45 +645,36 @@ export class TypeSafeAdapter
     tests: readonly RelevanceTest[],
     options?: ProviderCallOptions,
   ) {
-    const { batches: chunks, oversized } = buildRelevanceRequests(
-      diff,
-      tests,
-      this.model,
-    );
-    const probabilities: number[] = tests.map(() => 0);
-    const calls: ReturnType<typeof validateCall>[] = [];
-    for (const { request, indexes } of chunks) {
-      const { response, meta } = await this.ask(request, options);
-      const call = validateCall(
-        response,
-        meta,
-        this.model,
-        this.estimateJevCost,
-      );
-      calls.push(call);
-      try {
-        const answers = answersOf(response);
-        const keys = indexes.map((index) => `test${index}`);
-        validateAnswerKeys(
-          answers,
-          keys,
-          "Relevance answer keys do not match the tests.",
+    return scoreRelevancePlan(
+      buildRelevanceRequests(diff, tests, this.model),
+      tests.length,
+      async (request, indexes) => {
+        const { response, meta } = await this.ask(request, options);
+        const call = validateCall(
+          response,
+          meta,
+          this.model,
+          this.estimateJevCost,
         );
-        for (const index of indexes)
-          probabilities[index] = Math.max(
-            probabilities[index]!,
-            validateNoul(answers[`test${index}`]),
+        try {
+          const answers = answersOf(response);
+          validateAnswerKeys(
+            answers,
+            indexes.map((index) => `test${index}`),
+            "Relevance answer keys do not match the tests.",
           );
-      } catch (error) {
-        throw responseError(error, call.attempts, call);
-      }
-    }
-    return {
-      probabilities,
-      calls,
-      chunkCount: new Set(chunks.map((chunk) => chunk.chunkIndex)).size,
-      oversized,
-    };
+          return {
+            call,
+            scores: indexes.map((index) =>
+              validateNoul(answers[`test${index}`]),
+            ),
+          };
+        } catch (error) {
+          throw responseError(error, call.attempts, call);
+        }
+      },
+      options,
+    );
   }
 
   async classifyBatch(
