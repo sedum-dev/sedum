@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { estimateTokens } from "@sedum-dev/core";
 import { TypeSafeAdapter } from "./index.js";
 import { buildRelevanceRequests } from "./relevance.js";
 
@@ -73,7 +74,7 @@ it.each([
   },
 );
 
-it("batches by byte budget without dropping or truncating tests and preflights all chunks", async () => {
+it("batches by token budget without dropping or truncating tests and preflights all chunks", async () => {
   const many = Array.from({ length: 10 }, (_, index) => ({
     file: `${index}.test.yaml`,
     source: "x".repeat(9000),
@@ -85,9 +86,9 @@ it("batches by byte budget without dropping or truncating tests and preflights a
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
   ]);
   for (const chunk of chunks) {
-    expect(
-      Buffer.byteLength(JSON.stringify(chunk.request)),
-    ).toBeLessThanOrEqual(56_000);
+    expect(estimateTokens(JSON.stringify(chunk.request))).toBeLessThanOrEqual(
+      60_000,
+    );
     for (const index of chunk.indexes)
       expect(chunk.request.questions[`test${index}`]).toMatchObject({
         instructions: { test: many[index] },
@@ -97,7 +98,7 @@ it("batches by byte budget without dropping or truncating tests and preflights a
   const provider = new TypeSafeAdapter({ apiKey: "test-key", fetch });
   await expect(
     provider.scoreRelevance("diff", [
-      { file: "huge", source: "界".repeat(10_000), modules: [] },
+      { file: "huge", source: "界".repeat(20_000), modules: [] },
     ]),
   ).resolves.toMatchObject({ calls: [], oversized: [0] });
   expect(fetch).not.toHaveBeenCalled();

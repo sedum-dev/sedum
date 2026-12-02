@@ -278,8 +278,8 @@ path/name/tag filters apply before relevance selection.
 TypeScript selection remains file-level, not individual-test selection.
 Large suites are batched without truncating inputs. Forced tests receive score
 1 and reason `test-or-module-changed`; their sources need not be sent for scoring.
-A test whose complete source and modules leave less than **4,096 bytes** of
-the per-question ceiling for the diff is never truncated or sent; it runs with
+A test whose complete source and modules leave less than **2,000 estimated
+tokens** of the per-question ceiling for the diff is never truncated or sent; it runs with
 score 1 and reason `too-large-to-score`, and the rest are still scored.
 
 `--affected` rejects `--shard-count` greater than 1 with exit 3 before any
@@ -324,11 +324,16 @@ Lossless chunks prefer complete files, then hunks, then lines; oversized lines
 split at Unicode code points without breaking surrogate pairs. Each piece
 carries file/hunk metadata and continuation markers. Deletions and patch payload
 are preserved, with only explicit context repeated. Serialized requests include
-all JSON escaping, instructions, metadata, and complete test/module sources:
-the ceilings are **28,000 UTF-8 bytes** for a diff plus one question and **56,000
-bytes** per batch. Clef also limits each request to **64 questions**.
+all JSON escaping, instructions, metadata, and complete test/module sources.
+Ceilings are in estimated tokens, below each model's context limits: **30,000**
+for a diff plus one question and **60,000** per batch for Jev and `clef`, and
+**22,000** for both with `clef-flash`. Clef also limits each request to **64
+questions**. The estimate is a conservative upper bound checked against live
+token counts: ordinary code fits about 60 KB per question, while dense content
+such as hashes, base64, or minified code fits less, because it costs close to one
+token per byte.
 All requests are preflighted before transmission. A test that leaves the diff
-less than 4,096 bytes runs as `too-large-to-score` instead of being scored, so
+less than 2,000 estimated tokens runs as `too-large-to-score` instead of being scored, so
 it never shrinks the chunks for other tests. More than **256 planned provider
 requests** fails before the first call. The latter is a provisional cost guard, not a spending budget.
 Chunking adds calls, tokens, receipts, latency, and potential cost. A failure in

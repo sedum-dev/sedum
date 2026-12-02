@@ -122,6 +122,37 @@ function partition(diff: string, fits: (diff: string) => boolean): string[] {
   return output;
 }
 
+/**
+ * Upper bound on the tokens Jev and Clef count for `text`. Their tokenizers
+ * are not published; this was checked against live counts for code, YAML,
+ * lockfiles, minified JS, hex, base64, CJK, Cyrillic and emoji (1.1 to 4 times
+ * the real count). Dense content, such as hashes, costs about one token per
+ * byte, so a plain byte budget cannot be both safe and roomy for code.
+ */
+export function estimateTokens(text: string): number {
+  let tokens = 0;
+  for (const [run] of text.matchAll(
+    /[A-Za-z0-9_]+|\s+|[\x21-\x2f\x3a-\x40\x5b-\x5e\x60\x7b-\x7e]+|\P{ASCII}/gu,
+  )) {
+    if (/^\w/u.test(run))
+      // Words and identifiers, possibly ending in a small number, tokenize in
+      // pieces; anything else alphanumeric (hashes, base64) per character.
+      tokens +=
+        run.length <= 24 && /^[A-Za-z_]*[0-9]{0,3}$/u.test(run)
+          ? Math.ceil(run.length / 4)
+          : run.length;
+    else if (/^\s/u.test(run)) tokens += Math.ceil(run.length / 8);
+    else if (run.codePointAt(0)! > 0x7f) tokens += Buffer.byteLength(run) - 1;
+    else tokens += Math.ceil(run.length / 2);
+  }
+  return tokens;
+}
+
+/**
+ * Limits are in estimated tokens. Costs add up per part: `makeRequest` must
+ * put the diff in the request as a JSON string, and splitting serialized JSON
+ * at string and object boundaries never lowers the estimate.
+ */
 export function buildRelevanceBatches<Request>(
   diff: string,
   tests: readonly RelevanceTest[],
@@ -130,7 +161,7 @@ export function buildRelevanceBatches<Request>(
     pair: number;
     batch: number;
     questions: number;
-    /** Pair bytes a test must leave for the diff, its metadata and markers. */
+    /** Pair tokens a test must leave for the diff, its metadata and markers. */
     minDiff: number;
   },
 ): {
@@ -139,24 +170,25 @@ export function buildRelevanceBatches<Request>(
   oversized: number[];
 } {
   const questions = tests.map(relevanceQuestion);
-  const bytes = (request: Request) =>
-    Buffer.byteLength(JSON.stringify(request));
-  const pair = (text: string, index: number) =>
-    makeRequest(text, { [`test${index}`]: questions[index]! });
+  const cost = (value: unknown) => estimateTokens(JSON.stringify(value));
+  const overhead = cost(makeRequest("", {}));
+  const question = questions.map((value, index) =>
+    cost({ [`test${index}`]: value }),
+  );
   const oversized: number[] = [];
   const scored: number[] = [];
   for (const index of tests.keys())
     // A test that leaves the diff too little room would split it into many
     // tiny chunks for every scored test, or into none at all.
-    (bytes(pair("", index)) > limits.pair - limits.minDiff
+    (overhead + question[index]! > limits.pair - limits.minDiff
       ? oversized
       : scored
     ).push(index);
   const output: { request: Request; indexes: number[]; chunkIndex: number }[] =
     [];
   if (!scored.length || !diff) return { batches: output, oversized };
-  const fits = (text: string) =>
-    scored.every((index) => bytes(pair(text, index)) <= limits.pair);
+  const largest = Math.max(...scored.map((index) => question[index]!));
+  const fits = (text: string) => overhead + cost(text) + largest <= limits.pair;
   const diffs = fits(diff) ? [diff] : partition(diff, fits);
   const push = (text: string, indexes: number[], chunkIndex: number) => {
     output.push({
@@ -176,20 +208,20 @@ export function buildRelevanceBatches<Request>(
       );
   };
   for (const [chunkIndex, text] of diffs.entries()) {
+    const base = overhead + cost(text);
     let indexes: number[] = [];
+    let total = base;
     for (const index of scored) {
-      const candidate = [...indexes, index];
-      const request = makeRequest(
-        text,
-        Object.fromEntries(candidate.map((i) => [`test${i}`, questions[i]!])),
-      );
       if (
-        candidate.length > limits.questions ||
-        bytes(request) > limits.batch
+        indexes.length + 1 > limits.questions ||
+        total + question[index]! > limits.batch
       ) {
         push(text, indexes, chunkIndex);
-        indexes = [index];
-      } else indexes = candidate;
+        indexes = [];
+        total = base;
+      }
+      indexes.push(index);
+      total += question[index]!;
     }
     if (indexes.length) push(text, indexes, chunkIndex);
   }

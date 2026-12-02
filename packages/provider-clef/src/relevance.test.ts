@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { estimateTokens } from "@sedum-dev/core";
 import { ClefAdapter } from "./index.js";
 import { buildRelevanceRequests } from "./relevance.js";
 
@@ -30,9 +31,9 @@ it("preflights all bounded requests, preserves source, aggregates max and reject
   const chunks = buildRelevanceRequests(diff, tests, "clef").batches;
   expect(chunks).toHaveLength(3);
   for (const chunk of chunks) {
-    expect(
-      Buffer.byteLength(JSON.stringify(chunk.request)),
-    ).toBeLessThanOrEqual(28_000);
+    expect(estimateTokens(JSON.stringify(chunk.request))).toBeLessThanOrEqual(
+      30_000,
+    );
     expect(chunk.request.questions.test0!.instructions).toMatchObject({
       test: tests[0],
     });
@@ -72,7 +73,7 @@ it("preflights all bounded requests, preserves source, aggregates max and reject
   fetch.mockClear();
   await expect(
     adapter.scoreRelevance(diff, [
-      { file: "huge", source: "界".repeat(10_000), modules: [] },
+      { file: "huge", source: "界".repeat(20_000), modules: [] },
     ]),
   ).resolves.toMatchObject({ calls: [], oversized: [0] });
   expect(fetch).not.toHaveBeenCalled();
